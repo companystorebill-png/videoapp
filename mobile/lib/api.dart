@@ -1,7 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+String friendly(Object e) {
+  if (e is SocketException || e is http.ClientException) {
+    return 'Server se connect nahi ho saka. Check karein ke server chal raha hai.';
+  }
+  if (e is TimeoutException) return 'Server ne der kar di. Dobara koshish karein.';
+  return '$e'.replaceFirst('Exception: ', '');
+}
 
 class Api {
   static String base = 'http://127.0.0.1:8000';
@@ -25,8 +34,17 @@ class Api {
   static Future<dynamic> _read(http.Response r) async {
     if (r.statusCode == 401) await logout();
     final text = utf8.decode(r.bodyBytes);
-    if (r.statusCode >= 300) throw Exception('${r.statusCode}: $text');
-    return jsonDecode(text);
+    if (r.statusCode >= 300) {
+      var message = 'Server error (${r.statusCode})';
+      try {
+        message = (jsonDecode(text) as Map)
+            .values
+            .map((v) => v is List ? v.join(' ') : '$v')
+            .join('\n');
+      } catch (_) {}
+      throw Exception(message);
+    }
+    return text.isEmpty ? null : jsonDecode(text);
   }
 
   static Future<dynamic> _send(String method, String path, Map body) async {
@@ -48,6 +66,21 @@ class Api {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('base', base);
     await prefs.setString('token', token!);
+  }
+
+  static Future<List<dynamic>> projects() async => await _read(await http
+      .get(Uri.parse('$base/api/projects/'), headers: _auth)
+      .timeout(const Duration(seconds: 20))) as List<dynamic>;
+
+  static Future<void> deleteProject(int id) async => _read(await http
+      .delete(Uri.parse('$base/api/projects/$id/'), headers: _auth)
+      .timeout(const Duration(seconds: 20)));
+
+  static Future<void> downloadVideo(int id, String path) async {
+    final r = await http.get(Uri.parse('$base/api/videos/$id/download/'),
+        headers: _auth);
+    if (r.statusCode != 200) await _read(r);
+    await File(path).writeAsBytes(r.bodyBytes);
   }
 
   static Future<List<dynamic>> musicList() async {

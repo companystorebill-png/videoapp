@@ -7,6 +7,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'api.dart';
 import 'login.dart';
+import 'options.dart';
+import 'timeline.dart';
+import 'projects.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,23 +39,201 @@ class _EditorState extends State<Editor> {
   int? musicId;
   String? musicPath;
   String? musicTitle;
+  int textColor = 0xFFFFFFFF;
+  double textSize = 48;
+  double textPos = -0.7;
+  double videoVolume = 1;
+  double musicVolume = 1;
+  Map<String, dynamic> fx = defaultFx();
+  final progress = ValueNotifier<int?>(null);
+  List<String> joins = [];
+  RangeValues textSpan = const RangeValues(0, 1);
+  String? logo;
+  final undos = <Map<String, dynamic>>[];
+  final redos = <Map<String, dynamic>>[];
+
+  Map<String, dynamic> snapshot() => {
+        'range': range, 'text': overlayText, 'color': textColor,
+        'size': textSize, 'pos': textPos, 'video': videoVolume,
+        'music': musicVolume, 'fx': {...fx}, 'joins': [...joins], 'logo': logo, 'span': textSpan,
+      };
+
+  void remember() {
+    undos.add(snapshot());
+    redos.clear();
+  }
+
+  void step(List<Map<String, dynamic>> from, List<Map<String, dynamic>> to) {
+    to.add(snapshot());
+    final s = from.removeLast();
+    setState(() {
+      range = s['range'];
+      overlayText = s['text'];
+      textColor = s['color'];
+      textSize = s['size'];
+      textPos = s['pos'];
+      videoVolume = s['video'];
+      musicVolume = s['music'];
+      fx = s['fx'];
+      joins = s['joins'];
+      logo = s['logo'];
+      textSpan = s['span'];
+    });
+    player!.setVolume(videoVolume);
+    player!.setPlaybackSpeed(fx['speed'] as double);
+  }
+
+  Future<void> addClip() async {
+    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (file == null || !mounted) return;
+    remember();
+    setState(() => joins.add(file.path));
+  }
+
+  Future<void> addLogo() async {
+    final file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (file == null || !mounted) return;
+    remember();
+    setState(() => logo = file.path);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'progress') progress.value = call.arguments as int;
+    });
+  }
+
+  Future<void> options() async {
+    remember();
+    await showOptions(context, fx);
+    if (!mounted) return;
+    await player!.setPlaybackSpeed((fx['speed'] as num).toDouble());
+    setState(() {});
+  }
+
+  List<int> outputSize() {
+    var ratio = (fx['ratio'] as num).toDouble();
+    var side = fx['quality'] as int;
+    if (ratio == 0 && side == 0) return [0, 0];
+    final size = player!.value.size;
+    if (ratio == 0) {
+      ratio = size.width / size.height;
+      if (fx['rotate'] % 180 != 0) ratio = 1 / ratio;
+    }
+    if (side == 0) side = 1080;
+    final long = (side * (ratio > 1 ? ratio : 1 / ratio) / 2).round() * 2;
+    return ratio > 1 ? [long, side] : [side, long];
+  }
 
   Future<void> editText() async {
     var value = overlayText;
-    final result = await showDialog<String>(
+    var color = textColor;
+    var size = textSize;
+    var pos = textPos;
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (dialog) => AlertDialog(
-        title: const Text('Video par text'),
-        content: TextFormField(
-            initialValue: value, maxLength: 40, onChanged: (v) => value = v),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(dialog, value.trim()),
-              child: const Text('OK')),
-        ],
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Video par text'),
+          scrollable: true,
+          content: Column(children: [
+            TextFormField(
+                initialValue: value,
+                maxLength: 80,
+                maxLines: 2,
+                onChanged: (v) => value = v),
+            Wrap(spacing: 8, children: [
+              for (final c in const [0xFFFFFFFF, 0xFFFFD54F, 0xFFFF5252, 0xFF69F0AE, 0xFF40C4FF])
+                IconButton(
+                    onPressed: () => update(() => color = c),
+                    icon: Icon(color == c ? Icons.check_circle : Icons.circle, color: Color(c))),
+            ]),
+            const Text('Size'),
+            Slider(value: size, min: 24, max: 96, onChanged: (v) => update(() => size = v)),
+            Wrap(spacing: 8, children: [
+              for (final p in const {'Upar': 0.7, 'Darmiyan': 0.0, 'Neeche': -0.7}.entries)
+                ChoiceChip(
+                    label: Text(p.key),
+                    selected: pos == p.value,
+                    onSelected: (_) => update(() => pos = p.value)),
+            ]),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('OK')),
+          ],
+        ),
       ),
     );
-    if (result != null && mounted) setState(() => overlayText = result);
+    if (ok == true && mounted) {
+      remember();
+      setState(() {
+        overlayText = value.trim();
+        textColor = color;
+        textSize = size;
+        textPos = pos;
+      });
+    }
+  }
+
+  Future<void> openProjects() async {
+    final project = await Navigator.of(context)
+        .push<Map>(MaterialPageRoute(builder: (_) => const Projects()));
+    if (!mounted) return;
+    if (Api.token == null) return toLogin();
+    if (project == null) return;
+    setState(() => busy = true);
+    try {
+      final data = project['edit_data'] as Map;
+      final id = data['video_id'] as int;
+      final dir = await getTemporaryDirectory();
+      final path = '${dir.path}/video_$id.mp4';
+      await Api.downloadVideo(id, path);
+      await open(path);
+      int? music = data['music_id'] as int?;
+      String? track;
+      if (music != null) {
+        try {
+          track = '${dir.path}/music_$music';
+          await Api.downloadMusic(music, track);
+        } catch (_) {
+          music = null;
+          track = null;
+          show('Is project ki music nahi mili');
+        }
+      }
+      if (!mounted) return;
+      final trim = data['trim'] as List;
+      final max = player!.value.duration.inMilliseconds.toDouble();
+      setState(() {
+        videoId = id;
+        projectId = project['id'] as int;
+        range = RangeValues((trim[0] as num).toDouble().clamp(0, max),
+            (trim[1] as num).toDouble().clamp(0, max));
+        overlayText = data['text'] as String? ?? '';
+        textColor = data['text_color'] as int? ?? 0xFFFFFFFF;
+        textSize = (data['text_size'] as num? ?? 48).toDouble();
+        textPos = (data['text_pos'] as num? ?? -0.7).toDouble();
+        videoVolume = (data['video_volume'] as num? ?? 1).toDouble();
+        musicVolume = (data['music_volume'] as num? ?? 1).toDouble();
+        musicId = music;
+        musicPath = track;
+        musicTitle = music == null ? null : 'Music';
+        final span = data['text_span'] as List? ?? [0, 1];
+        textSpan = RangeValues((span[0] as num).toDouble(), (span[1] as num).toDouble());
+        fx = {...defaultFx(), ...?(data['fx'] as Map?)?.cast<String, dynamic>()};
+        for (final k in ['ratio', 'speed', 'bright']) {
+          fx[k] = (fx[k] as num).toDouble();
+        }
+      });
+      await player!.setVolume(videoVolume);
+      await player!.setPlaybackSpeed(fx['speed'] as double);
+    } catch (e) {
+      if (mounted) show('Project nahi khula: ${friendly(e)}');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> chooseMusic() async {
@@ -87,7 +268,7 @@ class _EditorState extends State<Editor> {
         musicTitle = choice['title'] as String?;
       });
     } catch (e) {
-      if (mounted) show('Music nahi mili: $e');
+      if (mounted) show('Music nahi mili: ${friendly(e)}');
     } finally {
       if (mounted) setState(() => busy = false);
       if (mounted && Api.token == null) toLogin();
@@ -110,9 +291,16 @@ class _EditorState extends State<Editor> {
         'trim': [range.start.round(), range.end.round()],
         'text': overlayText,
         'music_id': musicId,
+        'text_color': textColor,
+        'text_size': textSize,
+        'text_pos': textPos,
+        'video_volume': videoVolume,
+        'music_volume': musicVolume,
+        'fx': fx,
+        'text_span': [textSpan.start, textSpan.end],
       });
     } catch (e) {
-      message = 'Server par save nahi hua: $e';
+      message = 'Server par save nahi hua: ${friendly(e)}';
     }
     if (!mounted) return;
     setState(() => busy = false);
@@ -128,7 +316,15 @@ class _EditorState extends State<Editor> {
   Future<void> pick() async {
     final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
     if (file == null) return;
-    final next = VideoPlayerController.file(File(file.path));
+    try {
+      await open(file.path);
+    } catch (e) {
+      if (mounted) show('Video nahi khuli');
+    }
+  }
+
+  Future<void> open(String path) async {
+    final next = VideoPlayerController.file(File(path));
     await next.initialize();
     next.addListener(() {
       if (next.value.isPlaying &&
@@ -139,7 +335,19 @@ class _EditorState extends State<Editor> {
     await player?.dispose();
     setState(() {
       player = next;
-      source = file.path;
+      source = path;
+      overlayText = '';
+      musicId = null;
+      musicPath = null;
+      musicTitle = null;
+      videoVolume = 1;
+      musicVolume = 1;
+      fx = defaultFx();
+      joins = [];
+      logo = null;
+      textSpan = const RangeValues(0, 1);
+      undos.clear();
+      redos.clear();
       videoId = null;
       projectId = null;
       range = RangeValues(0, next.value.duration.inMilliseconds.toDouble());
@@ -148,6 +356,7 @@ class _EditorState extends State<Editor> {
 
   Future<void> save() async {
     setState(() => busy = true);
+    progress.value = 0;
     var message = 'Video gallery mein save ho gayi';
     try {
       final dir = await getTemporaryDirectory();
@@ -159,11 +368,27 @@ class _EditorState extends State<Editor> {
         'end': range.end.round(),
         'text': overlayText,
         'music': musicPath,
+        'color': textColor,
+        'size': textSize,
+        'position': textPos,
+        'videoVolume': videoVolume,
+        'musicVolume': musicVolume,
+        ...fx,
+        'joins': joins,
+        'textStart': (textSpan.start * (range.end - range.start) / fx['speed']).round(),
+        'textEnd': (textSpan.end * (range.end - range.start) / fx['speed']).round(),
+        'timed': textSpan.start > 0 || textSpan.end < 1,
+        'logo': logo,
+        'width': outputSize()[0],
+        'height': outputSize()[1],
       });
       await Gal.putVideo(out);
+    } on PlatformException catch (e) {
+      message = e.code == 'cancelled' ? 'Export cancel ho gaya' : 'Export nahi ho saka';
     } catch (e) {
-      message = 'Save nahi hui: $e';
+      message = 'Save nahi hui: ${friendly(e)}';
     }
+    progress.value = null;
     if (!mounted) return;
     setState(() => busy = false);
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
@@ -176,6 +401,17 @@ class _EditorState extends State<Editor> {
     player!.play();
   }
 
+  Widget volume(String label, double value, void Function(double) set) =>
+      Row(children: [
+        const SizedBox(width: 16),
+        Text(label),
+        Expanded(
+            child: Slider(
+                value: value,
+                onChangeStart: (_) => remember(),
+                onChanged: busy ? null : (v) => setState(() => set(v)))),
+      ]);
+
   @override
   void dispose() {
     player?.dispose();
@@ -187,6 +423,10 @@ class _EditorState extends State<Editor> {
     final p = player;
     return Scaffold(
       appBar: AppBar(title: const Text('Video editor'), actions: [
+        IconButton(
+            tooltip: 'Saved projects',
+            onPressed: busy ? null : openProjects,
+            icon: const Icon(Icons.folder)),
         IconButton(onPressed: busy ? null : pick, icon: const Icon(Icons.video_library)),
         IconButton(
             tooltip: 'Upload aur project save',
@@ -200,12 +440,13 @@ class _EditorState extends State<Editor> {
       body: SafeArea(
         child: p == null
             ? Center(child: FilledButton(onPressed: pick, child: const Text('Video select karein')))
-            : Column(children: [
-                Expanded(child: Center(child: AspectRatio(aspectRatio: p.value.aspectRatio, child: VideoPlayer(p)))),
+            : ListView(children: [
+                SizedBox(height: 280, child: Center(child: AspectRatio(aspectRatio: p.value.aspectRatio, child: VideoPlayer(p)))),
                 IconButton(onPressed: play, iconSize: 48, icon: const Icon(Icons.play_circle)),
                 RangeSlider(
                   values: range,
                   max: p.value.duration.inMilliseconds.toDouble(),
+                  onChangeStart: (_) => remember(),
                   onChanged: busy
                       ? null
                       : (v) {
@@ -226,6 +467,56 @@ class _EditorState extends State<Editor> {
                       icon: const Icon(Icons.music_note),
                       label: Text(musicTitle ?? 'Music')),
                 ]),
+                volume('Video awaaz', videoVolume, (v) {
+                  videoVolume = v;
+                  p.setVolume(v);
+                }),
+                if (musicPath != null)
+                  volume('Music awaaz', musicVolume, (v) => musicVolume = v),
+                Timeline(
+                    clips: joins.length,
+                    text: overlayText,
+                    music: musicPath == null ? null : musicTitle,
+                    span: textSpan,
+                    onStart: remember,
+                    onSpan: (v) => setState(() => textSpan = v),
+                    onRemoveClip: (i) {
+                      if (busy) return;
+                      remember();
+                      setState(() => joins.removeAt(i));
+                    }),
+                Wrap(alignment: WrapAlignment.center, children: [
+                  IconButton(
+                      tooltip: 'Undo',
+                      onPressed: busy || undos.isEmpty ? null : () => step(undos, redos),
+                      icon: const Icon(Icons.undo)),
+                  IconButton(
+                      tooltip: 'Redo',
+                      onPressed: busy || redos.isEmpty ? null : () => step(redos, undos),
+                      icon: const Icon(Icons.redo)),
+                  TextButton(
+                      onPressed: busy ? null : addClip,
+                      child: Text('Clip jorein (${joins.length})')),
+                  TextButton(
+                      onPressed: busy ? null : addLogo,
+                      child: Text(logo == null ? 'Logo' : 'Logo badlein')),
+                ]),
+                TextButton.icon(
+                    onPressed: busy ? null : options,
+                    icon: const Icon(Icons.tune),
+                    label: const Text('Size, speed, filter')),
+                ValueListenableBuilder<int?>(
+                    valueListenable: progress,
+                    builder: (_, value, __) => value == null
+                        ? const SizedBox()
+                        : Row(children: [
+                            const SizedBox(width: 16),
+                            Expanded(child: LinearProgressIndicator(value: value / 100)),
+                            Text(' $value%'),
+                            TextButton(
+                                onPressed: () => channel.invokeMethod('cancel'),
+                                child: const Text('Cancel')),
+                          ])),
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: FilledButton(onPressed: busy ? null : save, child: Text(busy ? 'Intezar karein…' : 'Video export karein')),

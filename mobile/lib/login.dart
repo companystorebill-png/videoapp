@@ -25,7 +25,7 @@ class _LoginState extends State<Login> {
       if (!mounted) return;
       setState(() => busy = false);
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('$e')));
+          .showSnackBar(SnackBar(content: Text(friendly(e))));
     }
   }
 
