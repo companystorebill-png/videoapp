@@ -1,0 +1,34 @@
+from django.conf import settings
+from django.core.validators import FileExtensionValidator
+from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+
+class Project(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    title = models.CharField(max_length=120)
+    edit_data = models.JSONField(default=dict, blank=True)  # trim, text, music
+    updated_at = models.DateTimeField(auto_now=True)
+
+class Video(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    file = models.FileField(upload_to="videos/%Y/%m/")
+    original_name = models.CharField(max_length=255)
+    size = models.PositiveBigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+class Music(models.Model):
+    title = models.CharField(max_length=120)
+    artist = models.CharField(max_length=120, blank=True)
+    file = models.FileField(
+        upload_to="music/",
+        validators=[FileExtensionValidator(["mp3", "m4a", "aac", "wav", "ogg"])],
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.title
+
+@receiver(post_delete, sender=Music)
+def delete_music_file(sender, instance, **kwargs):
+    instance.file.delete(save=False)

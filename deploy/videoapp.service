@@ -1,0 +1,13 @@
+[Unit]
+Description=Video app API
+After=network.target postgresql.service
+
+[Service]
+User=videoapp
+WorkingDirectory=/srv/videoapp/backend
+EnvironmentFile=/etc/videoapp.env
+ExecStart=/srv/videoapp/venv/bin/gunicorn config.wsgi --bind 127.0.0.1:8000 --workers 2 --threads 4 --timeout 300
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

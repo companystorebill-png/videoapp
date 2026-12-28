@@ -1,0 +1,7 @@
+backend/db.sqlite3
+backend/media/
+backend/staticfiles/
+backend_*/
+__pycache__/
+*.zip
+.env
