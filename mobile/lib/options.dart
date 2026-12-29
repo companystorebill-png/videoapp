@@ -6,7 +6,7 @@ Map<String, dynamic> defaultFx() => {
       'contrast': 0.0, 'saturation': 0.0, 'fade': false, 'zoom': false,
       'textX': 0.0, 'nastaliq': false, 'shadow': false, 'sticker': '',
       'stickerX': 0.0, 'stickerY': 0.5, 'stickerSize': 120.0,
-      'musicStart': 0.0, 'audioFade': false, 'denoise': false, 'sfx': '', 'zoomFrom': 1.0, 'zoomTo': 1.0, 'transition': 'none', 'effect': 'none',
+      'musicStart': 0.0, 'pip': '', 'pipCorner': 'tr', 'mask': 'none', 'chroma': 'none', 'chromaImage': '', 'audioFade': false, 'denoise': false, 'sfx': '', 'sfxList': [], 'zoomFrom': 1.0, 'zoomTo': 1.0, 'transition': 'none', 'effect': 'none',
       'panFromX': 0.0, 'panFromY': 0.0, 'panToX': 0.0, 'panToY': 0.0, 'textAnim': 'none', 'stickerFrom': 0.0, 'stickerTo': 1.0, 'stickerTurn': 0.0, 'fps': 0, 'cropX': 0.0, 'cropY': 0.0, 'pitch': 1.0, 'voice': '',
     };
 
@@ -67,6 +67,9 @@ Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
                   min: -180,
                   max: 180,
                   onChanged: (v) => update(() => fx['stickerTurn'] = v)),
+              pick('Mask', 'mask', {'Koi nahi': 'none', 'Gol': 'circle', 'Gol kinare': 'round'}),
+              pick('Green screen', 'chroma', {'Band': 'none', 'Kala': 'black', 'Safed': 'white', 'Neela': 'blue', 'Meri tasveer': 'image'}),
+              pick('Chhoti video ki jagah', 'pipCorner', {'Upar baen': 'tl', 'Upar daen': 'tr', 'Neeche baen': 'bl', 'Neeche daen': 'br'}),
               pick('Fade in/out', 'fade', {'Band': false, 'Chalu': true}),
               pick('Transition', 'transition', {'Koi nahi': 'none', 'Kala fade': 'black', 'Safed flash': 'white', 'Zoom': 'zoom'}),
               pick('Effect', 'effect', {'Koi nahi': 'none', 'Sepia': 'sepia', 'Ulte rang': 'invert', 'Garam': 'warm', 'Thanda': 'cool', 'Aaina': 'mirror'}),

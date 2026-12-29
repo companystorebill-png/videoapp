@@ -15,6 +15,8 @@ import 'timeline.dart';
 import 'preview.dart';
 import 'side_audio.dart';
 import 'sfx.dart';
+import 'clip_strip.dart';
+import 'templates.dart';
 import 'full_preview.dart';
 import 'projects.dart';
 
@@ -264,7 +266,7 @@ class _EditorState extends State<Editor> {
       result.add(at.round());
       final still = c['freeze'] as int? ?? 0;
       final end = c['end'] as int;
-      at += (still > 0 ? still : (end > 0 ? end : c['len'] as int? ?? 0) - (c['start'] as int)) / speed;
+      at += (still > 0 ? still : (end > 0 ? end : c['len'] as int? ?? 0) - (c['start'] as int)) / (speed * (c['rate'] as num? ?? 1));
     }
     return result;
   }
@@ -272,18 +274,27 @@ class _EditorState extends State<Editor> {
   Future<void> addSfx(String name) async {
     if (name == '') {
       remember();
-      setState(() => fx['sfx'] = '');
+      setState(() {
+        fx['sfx'] = '';
+        fx['sfxList'] = [];
+      });
       return;
     }
-    var at = player!.value.position.inMilliseconds - range.start.round();
-    if (at < 0) at = 0;
+    final speed = (fx['speed'] as num).toDouble();
+    final total = ((range.end - range.start) / speed).floor();
+    var at = ((player!.value.position.inMilliseconds - range.start) / speed).round();
+    if (at < 0 || at >= total) at = 0;
+    final items = [...(fx['sfxList'] as List? ?? []), [name, at]];
     final dir = await getTemporaryDirectory();
     final path = '${dir.path}/sfx_${DateTime.now().millisecondsSinceEpoch}.wav';
-    await writeSfx(path, name, at ~/ (fx['speed'] as num));
+    await writeSfx(path, items, total);
     if (!mounted) return;
     remember();
-    setState(() => fx['sfx'] = path);
-    show('Effect ${(at / 1000).toStringAsFixed(1)}s par lag gaya');
+    setState(() {
+      fx['sfx'] = path;
+      fx['sfxList'] = items;
+    });
+    show('Effect ${items.length} lag gaya, ${(at / 1000).toStringAsFixed(1)}s par');
   }
 
   Future<void> autoCut() async {
@@ -322,33 +333,109 @@ class _EditorState extends State<Editor> {
     }
   }
 
-  Widget clipTrim(int i) {
-    final clip = joins[i];
-    final len = (clip['len'] as int? ?? 0).toDouble();
-    if (len <= 0) return const SizedBox();
-    final end = clip['end'] as int;
-    final values = RangeValues((clip['start'] as int).toDouble().clamp(0, len),
-        end > 0 ? end.toDouble().clamp(0, len) : len);
-    return Row(children: [
-      const SizedBox(width: 16),
-      Text('Video ${i + 2}'),
-      Expanded(
-          child: RangeSlider(
-              values: values,
-              max: len,
-              onChangeStart: (_) => remember(),
-              onChanged: busy
-                  ? null
-                  : (v) {
-                      if (v.end - v.start < 500) return;
-                      setState(() => joins[i] = {
-                            ...clip,
-                            'start': v.start.round(),
-                            'end': v.end >= len ? 0 : v.end.round(),
-                          });
-                    })),
-      Text('${((values.end - values.start) / 1000).toStringAsFixed(1)}s '),
-    ]);
+  void useTemplate(Template t) {
+    remember();
+    setState(() {
+      textColor = t.color;
+      textSize = t.size;
+      textPos = t.pos;
+      fx = {...fx, ...plainStyle, ...t.fx};
+      if (overlayText.isEmpty) overlayText = 'Apna text likhein';
+    });
+    show('${t.name} lag gaya. "Text" se apna text likhein');
+  }
+
+  /// Khali list ka matlab: user khud har hisse ki speed chune.
+  Future<void> speedCurve(List<double> rates) async {
+    if (rates.isEmpty) {
+      final chosen = [1.0, 1.0, 1.0, 1.0];
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => StatefulBuilder(
+          builder: (_, update) => AlertDialog(
+            title: const Text('Speed curve'),
+            scrollable: true,
+            content: Column(children: [
+              const Text('Hissa 1: 1x'),
+              for (var i = 0; i < 4; i++) ...[
+                Text('Hissa ${i + 2}: ${chosen[i]}x'),
+                Slider(
+                    value: chosen[i],
+                    min: 0.25,
+                    max: 4,
+                    divisions: 15,
+                    onChanged: (v) => update(() => chosen[i] = v)),
+              ],
+            ]),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Lagayein')),
+            ],
+          ),
+        ),
+      );
+      if (ok != true || !mounted) return;
+      rates = chosen;
+    }
+    final count = rates.length + 1;
+    final part = (range.end - range.start) / count;
+    if (part < 500) {
+      show('Video bohot chhoti hai');
+      return;
+    }
+    remember();
+    setState(() {
+      joins.insertAll(0, [
+        for (var i = 1; i < count; i++)
+          {
+            'path': source,
+            'start': (range.start + part * i).round(),
+            'end': (range.start + part * (i + 1)).round(),
+            'len': player!.value.duration.inMilliseconds,
+            'rate': rates[i - 1],
+          }
+      ]);
+      range = RangeValues(range.start, range.start + part);
+      textSpan = const RangeValues(0, 1);
+    });
+  }
+
+  /// 10 tasveerein fi second, ulti tarteeb mein, video ke aakhir mein. Awaaz nahi.
+  void reverse() {
+    if (range.end - range.start > 5000) {
+      show('Reverse ke liye pehle video 5 second ya kam trim karein');
+      return;
+    }
+    remember();
+    setState(() {
+      for (var at = range.end.round() - 100; at >= range.start; at -= 100) {
+        joins.add({'path': source, 'start': at, 'end': at, 'len': 0, 'freeze': 100});
+      }
+    });
+    show('Reverse aakhir mein lag gaya. Export karke dekhein');
+  }
+
+  Future<void> pip() async {
+    if (fx['pip'] != '') {
+      remember();
+      setState(() => fx['pip'] = '');
+      return;
+    }
+    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (file == null || !mounted) return;
+    remember();
+    setState(() => fx['pip'] = file.path);
+    show('Chhoti video export mein nazar aayegi');
+  }
+
+  Future<void> greenImage() async {
+    final file = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1920, maxHeight: 1920);
+    if (file == null || !mounted) return;
+    remember();
+    setState(() {
+      fx['chromaImage'] = file.path;
+      fx['chroma'] = 'image';
+    });
+    show('Hare parde ki jagah ye tasveer export mein aayegi');
   }
 
   Future<void> fullPreview() async {
@@ -493,6 +580,8 @@ class _EditorState extends State<Editor> {
           ...fx,
           'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String),
           'sfx': fx['sfx'] == '' ? '' : await keep(fx['sfx'] as String),
+          'pip': fx['pip'] == '' ? '' : await keep(fx['pip'] as String),
+          'chromaImage': fx['chromaImage'] == '' ? '' : await keep(fx['chromaImage'] as String),
         },
       };
       final temp = File('${draft!.path}.tmp');
@@ -561,6 +650,7 @@ class _EditorState extends State<Editor> {
                 'end': c['end'] as int,
                 'len': c['len'] as int? ?? 0,
                 'freeze': c['freeze'] as int? ?? 0,
+                'rate': (c['rate'] as num? ?? 1).toDouble(),
               }
         ];
         final saved = data['logo_path'] as String?;
@@ -570,6 +660,12 @@ class _EditorState extends State<Editor> {
         }
         if (fx['sfx'] != '' && !File(fx['sfx'] as String).existsSync()) {
           fx['sfx'] = '';
+        }
+        if (fx['pip'] != '' && !File(fx['pip'] as String).existsSync()) {
+          fx['pip'] = '';
+        }
+        if (fx['chromaImage'] != '' && !File(fx['chromaImage'] as String).existsSync()) {
+          fx['chromaImage'] = '';
         }
         final span = data['text_span'] as List? ?? [0, 1];
         textSpan = RangeValues((span[0] as num).toDouble(), (span[1] as num).toDouble());
@@ -660,6 +756,8 @@ class _EditorState extends State<Editor> {
           ...fx,
           'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String),
           'sfx': fx['sfx'] == '' ? '' : await keep(fx['sfx'] as String),
+          'pip': fx['pip'] == '' ? '' : await keep(fx['pip'] as String),
+          'chromaImage': fx['chromaImage'] == '' ? '' : await keep(fx['chromaImage'] as String),
         },
         'text_span': [textSpan.start, textSpan.end],
       });
@@ -741,6 +839,8 @@ class _EditorState extends State<Editor> {
         'videoVolume': videoVolume,
         'musicVolume': musicVolume,
         ...fx,
+        'frameW': (outputSize()[0] > 0 ? outputSize()[0] : (fx['rotate'] % 180 == 0 ? player!.value.size.width : player!.value.size.height)).round(),
+        'frameH': (outputSize()[1] > 0 ? outputSize()[1] : (fx['rotate'] % 180 == 0 ? player!.value.size.height : player!.value.size.width)).round(),
         'joins': joins,
         'cuts': fx['transition'] != 'none' ? cuts() : <int>[],
         'duration': ((range.end - range.start) / fx['speed']).round(),
@@ -886,6 +986,20 @@ class _EditorState extends State<Editor> {
                     onPressed: busy ? null : freeze,
                     icon: const Icon(Icons.ac_unit),
                     label: const Text('Freeze 2s')),
+                PopupMenuButton<List<double>>(
+                    enabled: !busy,
+                    onSelected: speedCurve,
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: [0.5, 1.0], child: Text('Beech mein slow')),
+                      PopupMenuItem(value: [2.0, 1.0], child: Text('Beech mein tez')),
+                      PopupMenuItem(value: [1.5, 2.0], child: Text('Dheere dheere tez')),
+                      PopupMenuItem(value: <double>[], child: Text('Apni marzi (5 hisse)')),
+                    ],
+                    child: const Padding(padding: EdgeInsets.all(12), child: Text('Speed curve'))),
+                TextButton.icon(
+                    onPressed: busy ? null : reverse,
+                    icon: const Icon(Icons.fast_rewind),
+                    label: const Text('Reverse (5s tak)')),
                 TextButton.icon(
                     onPressed: busy ? null : autoCut,
                     icon: const Icon(Icons.auto_fix_high),
@@ -904,12 +1018,35 @@ class _EditorState extends State<Editor> {
                       remember();
                       setState(() => joins.removeAt(i));
                     }),
-                for (var i = 0; i < joins.length; i++) clipTrim(i),
+                ClipStrip(
+                    main: range,
+                    mainLength: p.value.duration.inMilliseconds,
+                    clips: joins,
+                    onStart: remember,
+                    onMain: (v) {
+                      if (!busy) setState(() => range = v);
+                    },
+                    onClip: (i, start, end) {
+                      if (!busy) {
+                        setState(() => joins[i] = {...joins[i], 'start': start, 'end': end});
+                      }
+                    },
+                    onReorder: (from, to) {
+                      if (busy || from == to) return;
+                      remember();
+                      setState(() => joins.insert(to, joins.removeAt(from)));
+                    }),
                 if (joins.isNotEmpty)
                   TextButton.icon(
                       onPressed: busy ? null : fullPreview,
                       icon: const Icon(Icons.playlist_play),
                       label: const Text('Poora preview')),
+                Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+                  for (final t in templates)
+                    ActionChip(
+                        label: Text(t.name),
+                        onPressed: busy ? null : () => useTemplate(t)),
+                ]),
                 Wrap(alignment: WrapAlignment.center, children: [
                   IconButton(
                       tooltip: 'Undo',
@@ -943,9 +1080,15 @@ class _EditorState extends State<Editor> {
                         PopupMenuItem(value: 'ding', child: Text('Ding')),
                         PopupMenuItem(value: 'pop', child: Text('Pop')),
                         PopupMenuItem(value: 'whoosh', child: Text('Whoosh')),
-                        PopupMenuItem(value: '', child: Text('Effect hatayein')),
+                        PopupMenuItem(value: '', child: Text('Saare effects hatayein')),
                       ],
                       child: const Padding(padding: EdgeInsets.all(12), child: Text('Sound effect'))),
+                  TextButton(
+                      onPressed: busy ? null : pip,
+                      child: Text(fx['pip'] == '' ? 'Video par video' : 'Chhoti video hatayein')),
+                  TextButton(
+                      onPressed: busy ? null : greenImage,
+                      child: const Text('Green screen tasveer')),
                   TextButton(
                       onPressed: busy ? null : addClip,
                       child: Text('Clip jorein (${joins.length})')),

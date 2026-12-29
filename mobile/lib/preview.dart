@@ -78,6 +78,7 @@ class Preview extends StatelessWidget {
                   scale: crop,
                   alignment: cropAt,
                   child: FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: video))),
+          if (fx['mask'] != 'none') CustomPaint(painter: MaskPainter(fx['mask'] as String)),
           if (logo != null)
             Align(
                 alignment: const Alignment(0.7, -0.8),
@@ -126,4 +127,25 @@ class Preview extends StatelessWidget {
       ),
     );
   }
+}
+
+class MaskPainter extends CustomPainter {
+  MaskPainter(this.kind);
+  final String kind;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final side = size.shortestSide;
+    final hole = Path();
+    if (kind == 'circle') {
+      hole.addOval(Rect.fromCircle(center: size.center(Offset.zero), radius: side / 2));
+    } else {
+      hole.addRRect(RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(side * 0.12)));
+    }
+    canvas.drawPath(
+        Path.combine(PathOperation.difference, Path()..addRect(Offset.zero & size), hole),
+        Paint()..color = const Color(0xFF000000));
+  }
+
+  @override
+  bool shouldRepaint(MaskPainter old) => old.kind != kind;
 }

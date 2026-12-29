@@ -6,6 +6,22 @@ import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import android.graphics.Color
 import android.net.Uri
+import androidx.media3.common.OverlaySettings
+import androidx.media3.common.VideoCompositorSettings
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.opengl.GLES20
+import android.opengl.GLUtils
+import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.util.GlProgram
+import androidx.media3.common.util.GlUtil
+import androidx.media3.common.util.Size
+import androidx.media3.effect.BaseGlShaderProgram
+import androidx.media3.effect.GlEffect
+import androidx.media3.effect.GlShaderProgram
 import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import android.speech.tts.TextToSpeech
@@ -322,6 +338,15 @@ class MainActivity : FlutterActivity() {
                 if (call.argument<String>("effect") == "mirror") {
                     videoEffects.add(ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build())
                 }
+                when (call.argument<String>("chroma")) {
+                    "black" -> videoEffects.add(GreenScreen(0f, 0f, 0f))
+                    "white" -> videoEffects.add(GreenScreen(1f, 1f, 1f))
+                    "blue" -> videoEffects.add(GreenScreen(0f, 0.2f, 0.8f))
+                    "image" -> {
+                        val photo = call.argument<String>("chromaImage").orEmpty()
+                        if (photo.isNotEmpty() && File(photo).exists()) videoEffects.add(GreenScreen(0f, 0f, 0f, photo))
+                    }
+                }
                 val bright = call.argument<Number>("bright")!!.toFloat()
                 if (bright != 0f) videoEffects.add(Brightness(bright))
                 if (call.argument<Boolean>("gray") == true) videoEffects.add(RgbFilter.createGrayscaleFilter())
@@ -436,6 +461,20 @@ class MainActivity : FlutterActivity() {
                     textEffect = OverlayEffect(listOf(overlay))
                     videoEffects.add(textEffect!!)
                 }
+                val mask = call.argument<String>("mask")
+                if (mask != "none") {
+                    val w = call.argument<Number>("frameW")!!.toInt()
+                    val h = call.argument<Number>("frameH")!!.toInt()
+                    val cover = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(cover)
+                    canvas.drawColor(Color.BLACK)
+                    val clear = Paint(Paint.ANTI_ALIAS_FLAG)
+                    clear.xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                    val side = minOf(w, h).toFloat()
+                    if (mask == "circle") canvas.drawCircle(w / 2f, h / 2f, side / 2f, clear)
+                    else canvas.drawRoundRect(0f, 0f, w.toFloat(), h.toFloat(), side * 0.12f, side * 0.12f, clear)
+                    videoEffects.add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(cover))))
+                }
                 call.argument<String>("logo")?.let { path ->
                     BitmapFactory.decodeFile(path)?.let { full ->
                         val small = Bitmap.createScaledBitmap(full, 160, (160 * full.height / full.width).coerceAtLeast(1), true)
@@ -480,14 +519,16 @@ class MainActivity : FlutterActivity() {
                         source.setClippingConfiguration(cut.build())
                     }
                     val sound = volume(call.argument<Number>("videoVolume")!!.toFloat()).toMutableList()
-                    if (speed != 1f || pitch != 1f) sound.add(SonicAudioProcessor().apply { setSpeed(speed); setPitch(pitch) })
+                    val rate = (clip["rate"] as? Number)?.toFloat() ?: 1f
+                    if (speed * rate != 1f || pitch != 1f) sound.add(SonicAudioProcessor().apply { setSpeed(speed * rate); setPitch(pitch) })
+                    val picture = if (rate != 1f) joinEffects + SpeedChangeEffect(rate) else joinEffects
                     if (denoise) sound.add(CleanAudio(true, false, 0L))
                     val still = (clip["freeze"] as? Number)?.toLong() ?: 0L
                     if (still > 0) {
                         freezeItem(clip["path"] as String, from, still, joinEffects)
                     } else {
                         EditedMediaItem.Builder(source.build())
-                            .setEffects(Effects(sound, joinEffects))
+                            .setEffects(Effects(sound, picture))
                             .build()
                     }
                 }
@@ -544,7 +585,40 @@ class MainActivity : FlutterActivity() {
                     .build()
                 running = transformer
                 pending = result
-                transformer.start(Composition.Builder(sequences).build(), call.argument<String>("output")!!)
+                                var compositor: VideoCompositorSettings? = null
+                val small = call.argument<String>("pip").orEmpty()
+                if (small.isNotEmpty() && File(small).length() > 0) {
+                    val inset = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(small))))
+                        .setRemoveAudio(true)
+                        .build()
+                    // pehla video sequence sab se upar banta hai
+                    sequences.add(0, EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                        .addItems(listOf(inset))
+                        .setIsLooping(true)
+                        .build())
+                    val corner = call.argument<String>("pipCorner") ?: "tr"
+                    val x = if (corner.endsWith("l")) -0.6f else 0.6f
+                    val y = if (corner.startsWith("t")) 0.6f else -0.6f
+                    compositor = (object : VideoCompositorSettings {
+                        private var scale = 0.35f
+
+                        override fun getOutputSize(inputSizes: List<Size>): Size {
+                            val main = inputSizes[1]
+                            // chhoti video frame ke 35% ke andar rahe
+                            scale = 0.35f * minOf(
+                                main.width.toFloat() / inputSizes[0].width, main.height.toFloat() / inputSizes[0].height)
+                            return main
+                        }
+
+                        override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings =
+                            if (inputId == 0) StaticOverlaySettings.Builder()
+                                .setScale(scale, scale).setBackgroundFrameAnchor(x, y).build()
+                            else StaticOverlaySettings.Builder().build()
+                    })
+                }
+                val composition = Composition.Builder(sequences)
+                compositor?.let { composition.setVideoCompositorSettings(it) }
+                transformer.start(composition.build(), call.argument<String>("output")!!)
                 val holder = ProgressHolder()
                 handler.post(object : Runnable {
                     override fun run() {
@@ -572,6 +646,9 @@ private class CleanAudio(private val gate: Boolean, private val fade: Boolean, p
     private var frames = 0L
     private var level = 0f
     private var gain = 1f
+    private var floor = 0.02f
+    private var lastIn = FloatArray(8)
+    private var lastOut = FloatArray(8)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
@@ -586,12 +663,24 @@ private class CleanAudio(private val gate: Boolean, private val fade: Boolean, p
         val output = replaceOutputBuffer(inputBuffer.remaining())
         while (inputBuffer.remaining() >= channels * 2) {
             val samples = ShortArray(channels) { inputBuffer.short }
+            val values = FloatArray(channels) { samples[it].toFloat() }
             var factor = 1f
             if (gate) {
-                val peak = samples.maxOf { kotlin.math.abs(it.toInt()) } / 32768f
+                // 100 Hz se neeche ki gunj (pankha, hawa) kaatein
+                val a = rate / (rate + 2f * 3.14159f * 100f)
+                for (c in 0 until minOf(channels, 8)) {
+                    val out = a * (lastOut[c] + values[c] - lastIn[c])
+                    lastIn[c] = values[c]
+                    lastOut[c] = out
+                    values[c] = out
+                }
+                val peak = values.maxOf { kotlin.math.abs(it) } / 32768f
                 level = maxOf(peak, level * 0.999f)
-                val target = if (level < 0.02f) 0.15f else 1f
-                gain += (target - gain) * 0.002f
+                // shor ki satah: khamoshi mein foran neeche, awaaz mein bohot dheere upar
+                floor = if (level < floor) maxOf(level, 0.002f) else minOf(floor * 1.000005f, 0.05f)
+                val target = if (level < floor * 2.5f) 0.12f else 1f
+                // awaaz aate hi foran kholein, band aahista karein
+                gain += (target - gain) * (if (target > gain) 0.01f else 0.0005f)
                 factor = gain
             }
             if (fade) {
@@ -599,9 +688,98 @@ private class CleanAudio(private val gate: Boolean, private val fade: Boolean, p
                 factor *= (ms / 1000f).coerceIn(0f, 1f)
                 if (totalMs > 0) factor *= ((totalMs - ms) / 1000f).coerceIn(0f, 1f)
             }
-            for (s in samples) output.putShort((s * factor).toInt().toShort())
+            for (v in values) output.putShort((v * factor).coerceIn(-32768f, 32767f).toInt().toShort())
             frames++
         }
         output.flip()
     }
+}
+
+/** Hare rang wale pixels ko diye gaye rang se badalta hai. */
+private class GreenScreen(
+    private val r: Float,
+    private val g: Float,
+    private val b: Float,
+    private val imagePath: String? = null,
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+        object : BaseGlShaderProgram(useHdr, 1) {
+            private val program = GlProgram(
+                """
+                attribute vec4 aFramePosition;
+                varying vec2 vTex;
+                void main() {
+                  gl_Position = aFramePosition;
+                  vTex = aFramePosition.xy * 0.5 + 0.5;
+                }
+                """,
+                """
+                precision mediump float;
+                uniform sampler2D uTex;
+                uniform vec3 uBack;
+                uniform sampler2D uImage;
+                uniform float uUseImage;
+                varying vec2 vTex;
+                void main() {
+                  vec4 c = texture2D(uTex, vTex);
+                  float green = c.g - max(c.r, c.b);
+                  vec3 photo = texture2D(uImage, vec2(vTex.x, 1.0 - vTex.y)).rgb;
+                  vec3 back = mix(uBack, photo, uUseImage);
+                  gl_FragColor = vec4(mix(c.rgb, back, smoothstep(0.08, 0.2, green)), c.a);
+                }
+                """
+            )
+
+            init {
+                program.setBufferAttribute(
+                    "aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+            }
+
+            private var imageTex = 0
+
+            override fun configure(inputWidth: Int, inputHeight: Int): Size {
+                val photo = imagePath?.let { BitmapFactory.decodeFile(it) }
+                if (photo != null && imageTex == 0) {
+                    // beech se kaat kar video ke size par fit karein
+                    val scale = maxOf(inputWidth.toFloat() / photo.width, inputHeight.toFloat() / photo.height)
+                    val w = (inputWidth / scale).toInt().coerceIn(1, photo.width)
+                    val h = (inputHeight / scale).toInt().coerceIn(1, photo.height)
+                    val cut = Bitmap.createBitmap(photo, (photo.width - w) / 2, (photo.height - h) / 2, w, h)
+                    val ids = IntArray(1)
+                    GLES20.glGenTextures(1, ids, 0)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, cut, 0)
+                    imageTex = ids[0]
+                }
+                return Size(inputWidth, inputHeight)
+            }
+
+            override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                try {
+                    program.use()
+                    program.setSamplerTexIdUniform("uTex", inputTexId, 0)
+                    program.setFloatsUniform("uBack", floatArrayOf(r, g, b))
+                    program.setSamplerTexIdUniform("uImage", if (imageTex != 0) imageTex else inputTexId, 1)
+                    program.setFloatUniform("uUseImage", if (imageTex != 0) 1f else 0f)
+                    program.bindAttributesAndUniforms()
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                } catch (e: GlUtil.GlException) {
+                    throw VideoFrameProcessingException(e, presentationTimeUs)
+                }
+            }
+
+            override fun release() {
+                super.release()
+                if (imageTex != 0) GLES20.glDeleteTextures(1, intArrayOf(imageTex), 0)
+                try {
+                    program.delete()
+                } catch (e: GlUtil.GlException) {
+                    throw VideoFrameProcessingException(e)
+                }
+            }
+        }
 }
