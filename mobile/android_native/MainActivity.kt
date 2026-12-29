@@ -6,6 +6,9 @@ import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import android.graphics.Color
 import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.audio.BaseAudioProcessor
+import java.nio.ByteBuffer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -25,6 +28,9 @@ import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.RgbMatrix
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.Manifest
 import android.content.pm.PackageManager
 import java.io.ByteArrayOutputStream
@@ -64,6 +70,93 @@ class MainActivity : FlutterActivity() {
     private var running: Transformer? = null
     private var recorder: MediaRecorder? = null
     private var tts: TextToSpeech? = null
+
+    private fun freezeItem(path: String, atMs: Long, forMs: Long, effects: List<Effect>): EditedMediaItem {
+        val reader = MediaMetadataRetriever()
+        val frame = try {
+            reader.setDataSource(path)
+            reader.getFrameAtTime(atMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST)!!
+        } finally {
+            reader.release()
+        }
+        val image = File(cacheDir, "freeze_$atMs.jpg")
+        image.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        val item = MediaItem.Builder().setUri(Uri.fromFile(image)).setImageDurationMs(forMs).build()
+        return EditedMediaItem.Builder(item)
+            .setFrameRate(30)
+            .setEffects(Effects(emptyList(), effects))
+            .build()
+    }
+
+    /** Har 100ms ki sab se unchi awaaz dekh kar bolne wale hisse [shuru, khatam] ms mein. */
+    private fun voiced(path: String, from: Int, to: Int): List<List<Int>> {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        val peaks = FloatArray((to - from) / 100 + 1)
+        try {
+            extractor.setDataSource(path)
+            val track = (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/")
+            }
+            val format = extractor.getTrackFormat(track)
+            extractor.selectTrack(track)
+            extractor.seekTo(from * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+            codec = decoder
+            decoder.configure(format, null, null, 0)
+            decoder.start()
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var idle = 0
+            while (idle < 200) {
+                if (!inputDone) {
+                    val i = decoder.dequeueInputBuffer(10_000)
+                    if (i >= 0) {
+                        val size = extractor.readSampleData(decoder.getInputBuffer(i)!!, 0)
+                        if (size < 0 || extractor.sampleTime > to * 1000L) {
+                            decoder.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            decoder.queueInputBuffer(i, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val o = decoder.dequeueOutputBuffer(info, 10_000)
+                if (o < 0) {
+                    idle++
+                    continue
+                }
+                idle = 0
+                val buffer = decoder.getOutputBuffer(o)!!
+                buffer.position(info.offset)
+                buffer.limit(info.offset + info.size)
+                val samples = buffer.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
+                val window = ((info.presentationTimeUs / 1000 - from) / 100).toInt()
+                if (window >= 0 && window < peaks.size) {
+                    while (samples.hasRemaining()) {
+                        peaks[window] = maxOf(peaks[window], kotlin.math.abs(samples.get().toInt()) / 32768f)
+                    }
+                }
+                decoder.releaseOutputBuffer(o, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+            }
+        } finally {
+            codec?.release()
+            extractor.release()
+        }
+        val limit = maxOf(0.015f, (peaks.maxOrNull() ?: 0f) * 0.08f)
+        val parts = mutableListOf<MutableList<Int>>()
+        for (i in peaks.indices) {
+            if (peaks[i] < limit) continue
+            val start = maxOf(from, from + i * 100 - 150)
+            val end = minOf(to, from + (i + 1) * 100 + 150)
+            // 0.7 second se chhota waqfa rehne dein
+            if (parts.isNotEmpty() && start - parts.last()[1] < 400) parts.last()[1] = end
+            else parts.add(mutableListOf(start, end))
+        }
+        return parts
+    }
 
     private fun lengthMs(path: String): Long {
         val reader = MediaMetadataRetriever()
@@ -153,6 +246,20 @@ class MainActivity : FlutterActivity() {
                     }
                     return@setMethodCallHandler
                 }
+                if (call.method == "voiced") {
+                    val input = call.argument<String>("input")!!
+                    val from = call.argument<Number>("from")!!.toInt()
+                    val to = call.argument<Number>("to")!!.toInt()
+                    Thread {
+                        try {
+                            val parts = voiced(input, from, to)
+                            handler.post { result.success(parts) }
+                        } catch (e: Exception) {
+                            handler.post { result.error("voiced", e.message, null) }
+                        }
+                    }.start()
+                    return@setMethodCallHandler
+                }
                 if (call.method == "thumbs") {
                     val input = call.argument<String>("input")!!
                     Thread {
@@ -201,6 +308,21 @@ class MainActivity : FlutterActivity() {
                 if (contrast != 0f) videoEffects.add(Contrast(contrast))
                 val saturation = call.argument<Number>("saturation")!!.toFloat()
                 if (saturation != 0f) videoEffects.add(HslAdjustment.Builder().adjustSaturation(saturation).build())
+                val colors = when (call.argument<String>("effect")) {
+                    "sepia" -> floatArrayOf(.393f, .349f, .272f, 0f, .769f, .686f, .534f, 0f, .189f, .168f, .131f, 0f, 0f, 0f, 0f, 1f)
+                    "invert" -> floatArrayOf(-1f, 0f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 1f, 1f, 1f)
+                    "warm" -> floatArrayOf(1.15f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, .85f, 0f, 0f, 0f, 0f, 1f)
+                    "cool" -> floatArrayOf(.85f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1.15f, 0f, 0f, 0f, 0f, 1f)
+                    else -> null
+                }
+                if (colors != null) {
+                    videoEffects.add(object : RgbMatrix {
+                        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean) = colors
+                    })
+                }
+                if (call.argument<String>("effect") == "mirror") {
+                    videoEffects.add(ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build())
+                }
                 val bright = call.argument<Number>("bright")!!.toFloat()
                 if (bright != 0f) videoEffects.add(Brightness(bright))
                 if (call.argument<Boolean>("gray") == true) videoEffects.add(RgbFilter.createGrayscaleFilter())
@@ -220,13 +342,45 @@ class MainActivity : FlutterActivity() {
                 }
                 // speed ke baad, taake waqt output video ke hisaab se ho
                 val length = call.argument<Number>("duration")!!.toLong().coerceAtLeast(1) * 1000
-                if (call.argument<Boolean>("zoom") == true) {
+                val zoomFrom = call.argument<Number>("zoomFrom")!!.toFloat()
+                val zoomTo = call.argument<Number>("zoomTo")!!.toFloat()
+                val panFromX = call.argument<Number>("panFromX")!!.toFloat()
+                val panFromY = call.argument<Number>("panFromY")!!.toFloat()
+                val panToX = call.argument<Number>("panToX")!!.toFloat()
+                val panToY = call.argument<Number>("panToY")!!.toFloat()
+                if (zoomFrom != 1f || zoomTo != 1f || panFromX != 0f || panFromY != 0f || panToX != 0f || panToY != 0f) {
                     videoEffects.add(object : MatrixTransformation {
                         override fun getMatrix(presentationTimeUs: Long): Matrix {
-                            val scale = 1f + 0.3f * (presentationTimeUs.toFloat() / length).coerceIn(0f, 1f)
-                            return Matrix().apply { setScale(scale, scale) }
+                            val p = (presentationTimeUs.toFloat() / length).coerceIn(0f, 1f)
+                            val scale = zoomFrom + (zoomTo - zoomFrom) * p
+                            return Matrix().apply {
+                                setScale(scale, scale)
+                                postTranslate(panFromX + (panToX - panFromX) * p, panFromY + (panToY - panFromY) * p)
+                            }
                         }
                     })
+                }
+                val cuts = call.argument<List<Number>>("cuts").orEmpty().map { it.toLong() * 1000 }
+                if (cuts.isNotEmpty()) {
+                    val kind = call.argument<String>("transition")
+                    // 0 = jor par, 1 = jor se door
+                    fun away(timeUs: Long) = cuts.minOf { kotlin.math.abs(timeUs - it) / 300_000f }.coerceIn(0f, 1f)
+                    if (kind == "zoom") {
+                        videoEffects.add(object : MatrixTransformation {
+                            override fun getMatrix(presentationTimeUs: Long): Matrix {
+                                val scale = 1f + 0.4f * (1f - away(presentationTimeUs))
+                                return Matrix().apply { setScale(scale, scale) }
+                            }
+                        })
+                    } else {
+                        videoEffects.add(object : RgbMatrix {
+                            override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+                                val level = away(presentationTimeUs)
+                                val white = if (kind == "white") 1f - level else 0f
+                                return floatArrayOf(level, 0f, 0f, 0f, 0f, level, 0f, 0f, 0f, 0f, level, 0f, white, white, white, 1f)
+                            }
+                        })
+                    }
                 }
                 if (call.argument<Boolean>("fade") == true) {
                     val alone = call.argument<List<Any>>("joins").isNullOrEmpty()
@@ -309,6 +463,13 @@ class MainActivity : FlutterActivity() {
                         override fun getOverlaySettings(presentationTimeUs: Long) = place
                     })))
                 }
+                val denoise = call.argument<Boolean>("denoise") == true
+                val fadeAudio = call.argument<Boolean>("audioFade") == true
+                val outMs = call.argument<Number>("duration")!!.toLong()
+                val noClips = call.argument<List<Any>>("joins").isNullOrEmpty()
+                if (denoise || fadeAudio) {
+                    audio.add(CleanAudio(denoise, fadeAudio, if (noClips) outMs else 0L))
+                }
                 val joinEffects = if (call.argument<Boolean>("timed") == true) videoEffects.filter { it !== textEffect } else videoEffects
                 val joined = call.argument<List<Map<String, Any>>>("joins").orEmpty().map { clip ->
                     val source = MediaItem.Builder().setUri(Uri.fromFile(File(clip["path"] as String)))
@@ -321,9 +482,15 @@ class MainActivity : FlutterActivity() {
                     }
                     val sound = volume(call.argument<Number>("videoVolume")!!.toFloat()).toMutableList()
                     if (speed != 1f || pitch != 1f) sound.add(SonicAudioProcessor().apply { setSpeed(speed); setPitch(pitch) })
-                    EditedMediaItem.Builder(source.build())
-                        .setEffects(Effects(sound, joinEffects))
-                        .build()
+                    if (denoise) sound.add(CleanAudio(true, false, 0L))
+                    val still = (clip["freeze"] as? Number)?.toLong() ?: 0L
+                    if (still > 0) {
+                        freezeItem(clip["path"] as String, from, still, joinEffects)
+                    } else {
+                        EditedMediaItem.Builder(source.build())
+                            .setEffects(Effects(sound, joinEffects))
+                            .build()
+                    }
                 }
                 val video = EditedMediaItem.Builder(item)
                     .setEffects(Effects(audio, videoEffects))
@@ -336,7 +503,8 @@ class MainActivity : FlutterActivity() {
                                 .let { if (it * 1000 < lengthMs(path)) it * 1000 else 0L })
                             .build())
                         .build())
-                        .setEffects(Effects(volume(call.argument<Number>("musicVolume")!!.toFloat()), emptyList()))
+                        .setEffects(Effects(volume(call.argument<Number>("musicVolume")!!.toFloat()) +
+                            (if (fadeAudio) listOf(CleanAudio(false, true, if (noClips) outMs else 0L)) else emptyList()), emptyList()))
                         .build()
                     sequences.add(
                         EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
@@ -355,6 +523,11 @@ class MainActivity : FlutterActivity() {
                         spoken.setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(total).build())
                     }
                     sequences.add(EditedMediaItemSequence.withAudioFrom(listOf(EditedMediaItem.Builder(spoken.build()).build())))
+                }
+                val effect = call.argument<String>("sfx").orEmpty()
+                if (effect.isNotEmpty() && File(effect).length() > 0 && lengthMs(effect) <= outMs) {
+                    sequences.add(EditedMediaItemSequence.withAudioFrom(listOf(
+                        EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(effect)))).build())))
                 }
                 val transformer = Transformer.Builder(this)
                     .addListener(object : Transformer.Listener {
@@ -391,5 +564,45 @@ class MainActivity : FlutterActivity() {
         mixer.putChannelMixingMatrix(ChannelMixingMatrix(1, 1, floatArrayOf(level)))
         mixer.putChannelMixingMatrix(ChannelMixingMatrix(2, 2, floatArrayOf(level, 0f, 0f, level)))
         return listOf(mixer)
+    }
+}
+
+/** Saada noise gate aur 1 second ka fade. 16-bit PCM par chalta hai. */
+private class CleanAudio(private val gate: Boolean, private val fade: Boolean, private val totalMs: Long) :
+    BaseAudioProcessor() {
+    private var frames = 0L
+    private var level = 0f
+    private var gain = 1f
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        }
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val channels = inputAudioFormat.channelCount
+        val rate = inputAudioFormat.sampleRate
+        val output = replaceOutputBuffer(inputBuffer.remaining())
+        while (inputBuffer.remaining() >= channels * 2) {
+            val samples = ShortArray(channels) { inputBuffer.short }
+            var factor = 1f
+            if (gate) {
+                val peak = samples.maxOf { kotlin.math.abs(it.toInt()) } / 32768f
+                level = maxOf(peak, level * 0.999f)
+                val target = if (level < 0.02f) 0.15f else 1f
+                gain += (target - gain) * 0.002f
+                factor = gain
+            }
+            if (fade) {
+                val ms = frames * 1000f / rate
+                factor *= (ms / 1000f).coerceIn(0f, 1f)
+                if (totalMs > 0) factor *= ((totalMs - ms) / 1000f).coerceIn(0f, 1f)
+            }
+            for (s in samples) output.putShort((s * factor).toInt().toShort())
+            frames++
+        }
+        output.flip()
     }
 }

@@ -6,7 +6,8 @@ Map<String, dynamic> defaultFx() => {
       'contrast': 0.0, 'saturation': 0.0, 'fade': false, 'zoom': false,
       'textX': 0.0, 'nastaliq': false, 'shadow': false, 'sticker': '',
       'stickerX': 0.0, 'stickerY': 0.5, 'stickerSize': 120.0,
-      'musicStart': 0.0, 'textAnim': 'none', 'stickerFrom': 0.0, 'stickerTo': 1.0, 'stickerTurn': 0.0, 'fps': 0, 'cropX': 0.0, 'cropY': 0.0, 'pitch': 1.0, 'voice': '',
+      'musicStart': 0.0, 'audioFade': false, 'denoise': false, 'sfx': '', 'zoomFrom': 1.0, 'zoomTo': 1.0, 'transition': 'none', 'effect': 'none',
+      'panFromX': 0.0, 'panFromY': 0.0, 'panToX': 0.0, 'panToY': 0.0, 'textAnim': 'none', 'stickerFrom': 0.0, 'stickerTo': 1.0, 'stickerTurn': 0.0, 'fps': 0, 'cropX': 0.0, 'cropY': 0.0, 'pitch': 1.0, 'voice': '',
     };
 
 Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
@@ -41,6 +42,8 @@ Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
                   min: 60,
                   max: 300,
                   onChanged: (v) => update(() => fx['stickerSize'] = v)),
+              pick('Awaaz fade', 'audioFade', {'Band': false, 'Chalu': true}),
+              pick('Shor kam karein', 'denoise', {'Band': false, 'Chalu': true}),
               pick('Awaaz badlein', 'pitch', {'Asli': 1.0, 'Bhari': 0.75, 'Bareek': 1.4}),
               const Text('Music kahan se shuru ho (seconds)'),
               Slider(
@@ -65,7 +68,29 @@ Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
                   max: 180,
                   onChanged: (v) => update(() => fx['stickerTurn'] = v)),
               pick('Fade in/out', 'fade', {'Band': false, 'Chalu': true}),
-              pick('Dheere zoom', 'zoom', {'Band': false, 'Chalu': true}),
+              pick('Transition', 'transition', {'Koi nahi': 'none', 'Kala fade': 'black', 'Safed flash': 'white', 'Zoom': 'zoom'}),
+              pick('Effect', 'effect', {'Koi nahi': 'none', 'Sepia': 'sepia', 'Ulte rang': 'invert', 'Garam': 'warm', 'Thanda': 'cool', 'Aaina': 'mirror'}),
+              for (final k in const [
+                ['Shuru ki jagah: baen / daen', 'panFromX'],
+                ['Shuru ki jagah: neeche / upar', 'panFromY'],
+                ['Aakhir ki jagah: baen / daen', 'panToX'],
+                ['Aakhir ki jagah: neeche / upar', 'panToY'],
+              ]) ...[
+                Text(k[0]),
+                Slider(
+                    value: (fx[k[1]] as num).toDouble(),
+                    min: -1,
+                    max: 1,
+                    onChanged: (v) => update(() => fx[k[1]] = v)),
+              ],
+              for (final k in const [['Keyframe: shuru ka zoom', 'zoomFrom'], ['Keyframe: aakhir ka zoom', 'zoomTo']]) ...[
+                Text(k[0]),
+                Slider(
+                    value: (fx[k[1]] as num).toDouble(),
+                    min: 1,
+                    max: 2,
+                    onChanged: (v) => update(() => fx[k[1]] = v)),
+              ],
               for (final s in const [
                 ['Crop zoom', 'crop', 1.0, 2.0],
                 ['Crop: baen / daen', 'cropX', -1.0, 1.0],

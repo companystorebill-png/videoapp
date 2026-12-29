@@ -57,6 +57,17 @@ class Preview extends StatelessWidget {
           0, 0, 0, 1, 0,
         ]),
         child: video);
+    const effects = <String, List<double>>{
+      'sepia': [.393, .769, .189, 0, 0, .349, .686, .168, 0, 0, .272, .534, .131, 0, 0, 0, 0, 0, 1, 0],
+      'invert': [-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0],
+      'warm': [1.15, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, .85, 0, 0, 0, 0, 0, 1, 0],
+      'cool': [.85, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1.15, 0, 0, 0, 0, 0, 1, 0],
+    };
+    final matrix = effects[fx['effect']];
+    if (matrix != null) {
+      video = ColorFiltered(colorFilter: ColorFilter.matrix(matrix), child: video);
+    }
+    if (fx['effect'] == 'mirror') video = Transform.flip(flipX: true, child: video);
     return FittedBox(
       child: SizedBox(
         width: width,

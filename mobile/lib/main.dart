@@ -14,6 +14,7 @@ import 'options.dart';
 import 'timeline.dart';
 import 'preview.dart';
 import 'side_audio.dart';
+import 'sfx.dart';
 import 'full_preview.dart';
 import 'projects.dart';
 
@@ -209,6 +210,7 @@ class _EditorState extends State<Editor> {
 
   final tune = SideAudio();
   final voiceTrack = SideAudio();
+  final effectTrack = SideAudio();
 
   void syncMusic() {
     final video = player;
@@ -219,6 +221,8 @@ class _EditorState extends State<Editor> {
     final voice = fx['voice'] as String;
     // recording ke dauran purani voice na bajayein
     voiceTrack.sync(voice == '' || recording ? null : voice, playing, at, 1, false);
+    final effect = fx['sfx'] as String;
+    effectTrack.sync(effect == '' ? null : effect, playing, at ~/ (fx['speed'] as num), 1, false);
   }
 
   /// Temp files mit sakti hain, is liye app ke folder mein copy rakhein.
@@ -231,6 +235,91 @@ class _EditorState extends State<Editor> {
       return copy.path;
     }
     return (await File(path).copy(copy.path)).path;
+  }
+
+  /// Jahan video ruki hai wahan 2 second ka freeze.
+  void freeze() {
+    final at = player!.value.position.inMilliseconds.toDouble();
+    if (at < range.start + 500 || at > range.end - 500) {
+      show('Video ko chala kar beech mein rokein, phir Freeze dabayein');
+      return;
+    }
+    remember();
+    setState(() {
+      joins.insertAll(0, [
+        {'path': source, 'start': at.round(), 'end': at.round(), 'len': 0, 'freeze': 2000},
+        {'path': source, 'start': at.round(), 'end': range.end.round(), 'len': player!.value.duration.inMilliseconds},
+      ]);
+      range = RangeValues(range.start, at);
+      textSpan = const RangeValues(0, 1);
+    });
+  }
+
+  /// Output video mein har clip kahan khatam hota hai (ms).
+  List<int> cuts() {
+    final speed = (fx['speed'] as num).toDouble();
+    var at = (range.end - range.start) / speed;
+    final result = <int>[];
+    for (final c in joins) {
+      result.add(at.round());
+      final still = c['freeze'] as int? ?? 0;
+      final end = c['end'] as int;
+      at += (still > 0 ? still : (end > 0 ? end : c['len'] as int? ?? 0) - (c['start'] as int)) / speed;
+    }
+    return result;
+  }
+
+  Future<void> addSfx(String name) async {
+    if (name == '') {
+      remember();
+      setState(() => fx['sfx'] = '');
+      return;
+    }
+    var at = player!.value.position.inMilliseconds - range.start.round();
+    if (at < 0) at = 0;
+    final dir = await getTemporaryDirectory();
+    final path = '${dir.path}/sfx_${DateTime.now().millisecondsSinceEpoch}.wav';
+    await writeSfx(path, name, at ~/ (fx['speed'] as num));
+    if (!mounted) return;
+    remember();
+    setState(() => fx['sfx'] = path);
+    show('Effect ${(at / 1000).toStringAsFixed(1)}s par lag gaya');
+  }
+
+  Future<void> autoCut() async {
+    final from = range.start.round(), to = range.end.round();
+    setState(() => busy = true);
+    try {
+      final parts = await channel.invokeListMethod<List<Object?>>(
+          'voiced', {'input': source, 'from': from, 'to': to});
+      if (!mounted) return;
+      if (parts == null || parts.isEmpty) {
+        show('Koi awaaz nahi mili');
+        return;
+      }
+      var kept = 0;
+      for (final p in parts) {
+        kept += (p[1] as int) - (p[0] as int);
+      }
+      if (to - from - kept < 500) {
+        show('Koi lambi khamoshi nahi mili');
+        return;
+      }
+      remember();
+      setState(() {
+        range = RangeValues((parts[0][0] as int).toDouble(), (parts[0][1] as int).toDouble());
+        joins.insertAll(0, [
+          for (final p in parts.skip(1))
+            {'path': source, 'start': p[0] as int, 'end': p[1] as int, 'len': player!.value.duration.inMilliseconds}
+        ]);
+        textSpan = const RangeValues(0, 1);
+      });
+      show('${((to - from - kept) / 1000).toStringAsFixed(1)}s khamoshi kaat di. Undo se wapas la sakte hain');
+    } on PlatformException {
+      show('Is video ki awaaz check nahi ho saki');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Widget clipTrim(int i) {
@@ -268,7 +357,7 @@ class _EditorState extends State<Editor> {
     await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => FullPreview(clips: [
               {'path': source!, 'start': range.start.round(), 'end': range.end.round()},
-              ...joins,
+              ...joins.where((c) => (c['freeze'] ?? 0) == 0),
             ], speed: (fx['speed'] as num).toDouble(), volume: videoVolume)));
   }
 
@@ -400,7 +489,11 @@ class _EditorState extends State<Editor> {
             {...c, 'path': c['path'] == source ? '' : await keep(c['path'] as String)}
         ],
         'logo_path': logo == null ? null : await keep(logo!),
-        'fx': {...fx, 'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String)},
+        'fx': {
+          ...fx,
+          'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String),
+          'sfx': fx['sfx'] == '' ? '' : await keep(fx['sfx'] as String),
+        },
       };
       final temp = File('${draft!.path}.tmp');
       await temp.writeAsString(jsonEncode({'id': projectId, 'edit_data': data}));
@@ -467,6 +560,7 @@ class _EditorState extends State<Editor> {
                 'start': c['start'] as int,
                 'end': c['end'] as int,
                 'len': c['len'] as int? ?? 0,
+                'freeze': c['freeze'] as int? ?? 0,
               }
         ];
         final saved = data['logo_path'] as String?;
@@ -474,10 +568,17 @@ class _EditorState extends State<Editor> {
         if (fx['voice'] != '' && !File(fx['voice'] as String).existsSync()) {
           fx['voice'] = '';
         }
+        if (fx['sfx'] != '' && !File(fx['sfx'] as String).existsSync()) {
+          fx['sfx'] = '';
+        }
         final span = data['text_span'] as List? ?? [0, 1];
         textSpan = RangeValues((span[0] as num).toDouble(), (span[1] as num).toDouble());
         fx = {...defaultFx(), ...?(data['fx'] as Map?)?.cast<String, dynamic>()};
-        for (final k in ['ratio', 'speed', 'bright', 'crop', 'contrast', 'saturation', 'textX', 'stickerX', 'stickerY', 'stickerSize', 'musicStart', 'pitch', 'cropX', 'cropY', 'stickerTurn', 'stickerFrom', 'stickerTo']) {
+        // purane projects mein transition true/false tha
+        if (fx['transition'] is bool) {
+          fx['transition'] = fx['transition'] == true ? 'black' : 'none';
+        }
+        for (final k in ['ratio', 'speed', 'bright', 'crop', 'contrast', 'saturation', 'textX', 'stickerX', 'stickerY', 'stickerSize', 'musicStart', 'pitch', 'cropX', 'cropY', 'stickerTurn', 'stickerFrom', 'stickerTo', 'zoomFrom', 'zoomTo', 'panFromX', 'panFromY', 'panToX', 'panToY']) {
           fx[k] = (fx[k] as num).toDouble();
         }
       });
@@ -555,7 +656,11 @@ class _EditorState extends State<Editor> {
             {...c, 'path': c['path'] == source ? '' : await keep(c['path'] as String)}
         ],
         'logo_path': logo == null ? null : await keep(logo!),
-        'fx': {...fx, 'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String)},
+        'fx': {
+          ...fx,
+          'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String),
+          'sfx': fx['sfx'] == '' ? '' : await keep(fx['sfx'] as String),
+        },
         'text_span': [textSpan.start, textSpan.end],
       });
     } catch (e) {
@@ -637,6 +742,7 @@ class _EditorState extends State<Editor> {
         'musicVolume': musicVolume,
         ...fx,
         'joins': joins,
+        'cuts': fx['transition'] != 'none' ? cuts() : <int>[],
         'duration': ((range.end - range.start) / fx['speed']).round(),
         'textStart': (textSpan.start * (range.end - range.start) / fx['speed']).round(),
         'textEnd': (textSpan.end * (range.end - range.start) / fx['speed']).round(),
@@ -681,6 +787,7 @@ class _EditorState extends State<Editor> {
     autoSave?.cancel();
     tune.dispose();
     voiceTrack.dispose();
+    effectTrack.dispose();
     super.dispose();
   }
 
@@ -775,6 +882,14 @@ class _EditorState extends State<Editor> {
                     onPressed: busy ? null : split,
                     icon: const Icon(Icons.content_cut),
                     label: const Text('Split')),
+                TextButton.icon(
+                    onPressed: busy ? null : freeze,
+                    icon: const Icon(Icons.ac_unit),
+                    label: const Text('Freeze 2s')),
+                TextButton.icon(
+                    onPressed: busy ? null : autoCut,
+                    icon: const Icon(Icons.auto_fix_high),
+                    label: const Text('Khamoshi kaatein')),
                 Timeline(
                     thumbs: thumbs,
                     onMoveClip: moveClip,
@@ -821,6 +936,16 @@ class _EditorState extends State<Editor> {
                   TextButton(
                       onPressed: busy ? null : enhance,
                       child: const Text('Auto enhance')),
+                  PopupMenuButton<String>(
+                      enabled: !busy,
+                      onSelected: addSfx,
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 'ding', child: Text('Ding')),
+                        PopupMenuItem(value: 'pop', child: Text('Pop')),
+                        PopupMenuItem(value: 'whoosh', child: Text('Whoosh')),
+                        PopupMenuItem(value: '', child: Text('Effect hatayein')),
+                      ],
+                      child: const Padding(padding: EdgeInsets.all(12), child: Text('Sound effect'))),
                   TextButton(
                       onPressed: busy ? null : addClip,
                       child: Text('Clip jorein (${joins.length})')),
