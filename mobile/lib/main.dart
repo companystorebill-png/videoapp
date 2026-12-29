@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
@@ -9,6 +10,7 @@ import 'api.dart';
 import 'login.dart';
 import 'options.dart';
 import 'timeline.dart';
+import 'preview.dart';
 import 'projects.dart';
 
 Future<void> main() async {
@@ -46,7 +48,8 @@ class _EditorState extends State<Editor> {
   double musicVolume = 1;
   Map<String, dynamic> fx = defaultFx();
   final progress = ValueNotifier<int?>(null);
-  List<String> joins = [];
+  List<Map<String, dynamic>> joins = [];
+  List<Uint8List> thumbs = [];
   RangeValues textSpan = const RangeValues(0, 1);
   String? logo;
   final undos = <Map<String, dynamic>>[];
@@ -87,7 +90,38 @@ class _EditorState extends State<Editor> {
     final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
     if (file == null || !mounted) return;
     remember();
-    setState(() => joins.add(file.path));
+    setState(() => joins.add({'path': file.path, 'start': 0, 'end': 0}));
+  }
+
+  void split() {
+    final at = player!.value.position.inMilliseconds.toDouble();
+    if (at < range.start + 500 || at > range.end - 500) {
+      show('Video ko chala kar beech mein rokein, phir Split dabayein');
+      return;
+    }
+    remember();
+    setState(() {
+      joins.insert(0, {'path': source, 'start': at.round(), 'end': range.end.round()});
+      range = RangeValues(range.start, at);
+      textSpan = const RangeValues(0, 1);
+    });
+  }
+
+  void moveClip(int i) {
+    if (busy || joins.length < 2) return;
+    remember();
+    setState(() {
+      final clip = joins.removeAt(i);
+      joins.insert((i + 1) % (joins.length + 1), clip);
+    });
+  }
+
+  Future<void> loadThumbs(String path) async {
+    setState(() => thumbs = []);
+    try {
+      final list = await channel.invokeListMethod<Uint8List>('thumbs', {'input': path});
+      if (mounted && source == path) setState(() => thumbs = list ?? []);
+    } catch (_) {}
   }
 
   Future<void> addLogo() async {
@@ -352,6 +386,7 @@ class _EditorState extends State<Editor> {
       projectId = null;
       range = RangeValues(0, next.value.duration.inMilliseconds.toDouble());
     });
+    loadThumbs(path);
   }
 
   Future<void> save() async {
@@ -441,7 +476,21 @@ class _EditorState extends State<Editor> {
         child: p == null
             ? Center(child: FilledButton(onPressed: pick, child: const Text('Video select karein')))
             : ListView(children: [
-                SizedBox(height: 280, child: Center(child: AspectRatio(aspectRatio: p.value.aspectRatio, child: VideoPlayer(p)))),
+                SizedBox(height: 280, child: Center(
+                    child: Preview(
+                        player: p,
+                        width: outputSize()[0] > 0 ? outputSize()[0].toDouble() : (fx['rotate'] % 180 == 0 ? p.value.size.width : p.value.size.height),
+                        height: outputSize()[1] > 0 ? outputSize()[1].toDouble() : (fx['rotate'] % 180 == 0 ? p.value.size.height : p.value.size.width),
+                        turns: (4 - (fx['rotate'] as int) ~/ 90) % 4,
+                        gray: fx['gray'] as bool,
+                        bright: (fx['bright'] as num).toDouble(),
+                        text: overlayText,
+                        color: textColor,
+                        textSize: textSize,
+                        pos: textPos,
+                        range: range,
+                        span: textSpan,
+                        logo: logo))),
                 IconButton(onPressed: play, iconSize: 48, icon: const Icon(Icons.play_circle)),
                 RangeSlider(
                   values: range,
@@ -473,7 +522,13 @@ class _EditorState extends State<Editor> {
                 }),
                 if (musicPath != null)
                   volume('Music awaaz', musicVolume, (v) => musicVolume = v),
+                TextButton.icon(
+                    onPressed: busy ? null : split,
+                    icon: const Icon(Icons.content_cut),
+                    label: const Text('Split')),
                 Timeline(
+                    thumbs: thumbs,
+                    onMoveClip: moveClip,
                     clips: joins.length,
                     text: overlayText,
                     music: musicPath == null ? null : musicTitle,

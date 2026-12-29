@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import java.io.ByteArrayOutputStream
 import androidx.media3.effect.BitmapOverlay
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +57,29 @@ class MainActivity : FlutterActivity() {
                     pending?.error("cancelled", null, null)
                     pending = null
                     return@setMethodCallHandler result.success(null)
+                }
+                if (call.method == "thumbs") {
+                    val input = call.argument<String>("input")!!
+                    Thread {
+                        val list = mutableListOf<ByteArray>()
+                        val reader = MediaMetadataRetriever()
+                        try {
+                            reader.setDataSource(input)
+                            val ms = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong()
+                            for (i in 0 until 10) {
+                                val frame = reader.getFrameAtTime(ms * 1000 * i / 10) ?: continue
+                                val small = Bitmap.createScaledBitmap(frame, (96 * frame.width / frame.height).coerceAtLeast(1), 96, true)
+                                val bytes = ByteArrayOutputStream()
+                                small.compress(Bitmap.CompressFormat.JPEG, 70, bytes)
+                                list.add(bytes.toByteArray())
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            reader.release()
+                        }
+                        handler.post { result.success(list) }
+                    }.start()
+                    return@setMethodCallHandler
                 }
                 if (call.method != "trim") return@setMethodCallHandler result.notImplemented()
                 val clip = MediaItem.ClippingConfiguration.Builder()
@@ -114,10 +139,17 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 val joinEffects = if (call.argument<Boolean>("timed") == true) videoEffects.filter { it !== textEffect } else videoEffects
-                val joined = call.argument<List<String>>("joins").orEmpty().map { path ->
+                val joined = call.argument<List<Map<String, Any>>>("joins").orEmpty().map { clip ->
+                    val source = MediaItem.Builder().setUri(Uri.fromFile(File(clip["path"] as String)))
+                    val from = (clip["start"] as Number).toLong()
+                    val to = (clip["end"] as Number).toLong()
+                    if (to > 0) {
+                        source.setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build())
+                    }
                     val sound = volume(call.argument<Number>("videoVolume")!!.toFloat()).toMutableList()
                     if (speed != 1f) sound.add(SonicAudioProcessor().apply { setSpeed(speed) })
-                    EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(path))))
+                    EditedMediaItem.Builder(source.build())
                         .setEffects(Effects(sound, joinEffects))
                         .build()
                 }
