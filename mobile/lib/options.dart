@@ -6,7 +6,7 @@ Map<String, dynamic> defaultFx() => {
       'contrast': 0.0, 'saturation': 0.0, 'fade': false, 'zoom': false,
       'textX': 0.0, 'nastaliq': false, 'shadow': false, 'sticker': '',
       'stickerX': 0.0, 'stickerY': 0.5, 'stickerSize': 120.0,
-      'musicStart': 0.0, 'pitch': 1.0, 'voice': '',
+      'musicStart': 0.0, 'textAnim': 'none', 'stickerFrom': 0.0, 'stickerTo': 1.0, 'stickerTurn': 0.0, 'fps': 0, 'cropX': 0.0, 'cropY': 0.0, 'pitch': 1.0, 'voice': '',
     };
 
 Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
@@ -31,7 +31,7 @@ Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
               pick('Ghumayein', 'rotate', {'0°': 0, '90°': 90, '180°': 180, '270°': 270}),
               pick('Speed', 'speed', {'0.25x': 0.25, '0.5x': 0.5, '1x': 1.0, '1.5x': 1.5, '2x': 2.0, '4x': 4.0}),
               pick('Filter', 'gray', {'Rangeen': false, 'Black & white': true}),
-              pick('Quality', 'quality', {'Original': 0, '720p': 720, '1080p': 1080}),
+              pick('Quality', 'quality', {'Original': 0, '720p': 720, '1080p': 1080, '4K': 2160}),
               pick('Urdu Nastaliq', 'nastaliq', {'Band': false, 'Chalu': true}),
               pick('Text shadow', 'shadow', {'Band': false, 'Chalu': true}),
               pick('Sticker', 'sticker', {'Koi nahi': '', '😀': '😀', '❤️': '❤️', '🔥': '🔥', '⭐': '⭐', '🌙': '🌙'}),
@@ -49,10 +49,27 @@ Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
                   divisions: 180,
                   label: '${(fx['musicStart'] as num).round()}s',
                   onChanged: (v) => update(() => fx['musicStart'] = v)),
+              pick('FPS', 'fps', {'Original': 0, '24': 24, '30': 30}),
+              pick('Text animation', 'textAnim', {'Koi nahi': 'none', 'Fade': 'fade', 'Upar aaye': 'slide'}),
+              const Text('Sticker kab dikhe'),
+              RangeSlider(
+                  values: RangeValues((fx['stickerFrom'] as num).toDouble(), (fx['stickerTo'] as num).toDouble()),
+                  onChanged: (v) => update(() {
+                        fx['stickerFrom'] = v.start;
+                        fx['stickerTo'] = v.end;
+                      })),
+              const Text('Sticker ghumayein'),
+              Slider(
+                  value: (fx['stickerTurn'] as num).toDouble(),
+                  min: -180,
+                  max: 180,
+                  onChanged: (v) => update(() => fx['stickerTurn'] = v)),
               pick('Fade in/out', 'fade', {'Band': false, 'Chalu': true}),
               pick('Dheere zoom', 'zoom', {'Band': false, 'Chalu': true}),
               for (final s in const [
                 ['Crop zoom', 'crop', 1.0, 2.0],
+                ['Crop: baen / daen', 'cropX', -1.0, 1.0],
+                ['Crop: neeche / upar', 'cropY', -1.0, 1.0],
                 ['Contrast', 'contrast', -0.5, 0.5],
                 ['Saturation', 'saturation', -100.0, 100.0],
               ]) ...[

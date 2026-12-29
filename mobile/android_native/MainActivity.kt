@@ -19,6 +19,7 @@ import android.text.style.CharacterStyle
 import android.text.style.TypefaceSpan
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.RgbMatrix
@@ -190,7 +191,12 @@ class MainActivity : FlutterActivity() {
                     videoEffects.add(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotate).build())
                 }
                 val crop = call.argument<Number>("crop")!!.toFloat()
-                if (crop > 1f) videoEffects.add(Crop(-1f / crop, 1f / crop, -1f / crop, 1f / crop))
+                if (crop > 1f) {
+                    val half = 1f / crop
+                    val x = call.argument<Number>("cropX")!!.toFloat() * (1f - half)
+                    val y = call.argument<Number>("cropY")!!.toFloat() * (1f - half)
+                    videoEffects.add(Crop(x - half, x + half, y - half, y + half))
+                }
                 val contrast = call.argument<Number>("contrast")!!.toFloat()
                 if (contrast != 0f) videoEffects.add(Contrast(contrast))
                 val saturation = call.argument<Number>("saturation")!!.toFloat()
@@ -232,6 +238,8 @@ class MainActivity : FlutterActivity() {
                         }
                     })
                 }
+                val fps = call.argument<Number>("fps")!!.toInt()
+                if (fps > 0) videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(fps.toFloat()))
                 var textEffect: Effect? = null
                 val text = call.argument<String>("text").orEmpty()
                 if (text.isNotEmpty()) {
@@ -260,7 +268,17 @@ class MainActivity : FlutterActivity() {
                     val overlay = object : TextOverlay() {
                         override fun getText(presentationTimeUs: Long) =
                             if (!timed || presentationTimeUs in start..end) styled else SpannableString(" ")
-                        override fun getOverlaySettings(presentationTimeUs: Long) = position
+                        override fun getOverlaySettings(presentationTimeUs: Long): StaticOverlaySettings {
+                            val anim = call.argument<String>("textAnim")
+                            if (anim == "none") return position
+                            val p = ((presentationTimeUs - (if (timed) start else 0L)) / 600_000f).coerceIn(0f, 1f)
+                            val x = call.argument<Number>("textX")!!.toFloat()
+                            val y = call.argument<Number>("position")!!.toFloat()
+                            return StaticOverlaySettings.Builder()
+                                .setBackgroundFrameAnchor(x, if (anim == "slide") (y - (1f - p) * 0.3f).coerceAtLeast(-1f) else y)
+                                .setAlphaScale(if (anim == "fade") p else 1f)
+                                .build()
+                        }
                     }
                     textEffect = OverlayEffect(listOf(overlay))
                     videoEffects.add(textEffect!!)
@@ -278,17 +296,28 @@ class MainActivity : FlutterActivity() {
                     emoji.setSpan(AbsoluteSizeSpan(call.argument<Number>("stickerSize")!!.toInt()), 0, sticker.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     val place = StaticOverlaySettings.Builder()
                         .setBackgroundFrameAnchor(call.argument<Number>("stickerX")!!.toFloat(), call.argument<Number>("stickerY")!!.toFloat())
+                        .setRotationDegrees(-call.argument<Number>("stickerTurn")!!.toFloat())
                         .build()
-                    videoEffects.add(OverlayEffect(listOf(TextOverlay.createStaticTextOverlay(emoji, place))))
+                    val length = call.argument<Number>("duration")!!.toLong() * 1000
+                    val from = (call.argument<Number>("stickerFrom")!!.toDouble() * length).toLong()
+                    val until = call.argument<Number>("stickerTo")!!.toDouble()
+                    // poore time wala sticker jore hue clips par bhi rahe
+                    val to = if (until >= 1.0) Long.MAX_VALUE else (until * length).toLong()
+                    videoEffects.add(OverlayEffect(listOf(object : TextOverlay() {
+                        override fun getText(presentationTimeUs: Long) =
+                            if (presentationTimeUs in from..to) emoji else SpannableString(" ")
+                        override fun getOverlaySettings(presentationTimeUs: Long) = place
+                    })))
                 }
                 val joinEffects = if (call.argument<Boolean>("timed") == true) videoEffects.filter { it !== textEffect } else videoEffects
                 val joined = call.argument<List<Map<String, Any>>>("joins").orEmpty().map { clip ->
                     val source = MediaItem.Builder().setUri(Uri.fromFile(File(clip["path"] as String)))
                     val from = (clip["start"] as Number).toLong()
                     val to = (clip["end"] as Number).toLong()
-                    if (to > 0) {
-                        source.setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build())
+                    if (from > 0 || to > 0) {
+                        val cut = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from)
+                        if (to > 0) cut.setEndPositionMs(to)
+                        source.setClippingConfiguration(cut.build())
                     }
                     val sound = volume(call.argument<Number>("videoVolume")!!.toFloat()).toMutableList()
                     if (speed != 1f || pitch != 1f) sound.add(SonicAudioProcessor().apply { setSpeed(speed); setPitch(pitch) })

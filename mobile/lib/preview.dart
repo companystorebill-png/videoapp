@@ -8,9 +8,10 @@ class Preview extends StatelessWidget {
       required this.height, required this.turns, required this.gray,
       required this.bright, required this.text, required this.color,
       required this.textSize, required this.pos, required this.range,
-      required this.span, this.logo, this.crop = 1,
+      required this.span, this.logo, this.crop = 1, this.cropAt = Alignment.center,
       required this.fx, required this.onDragStart, required this.onDrag});
   final double crop;
+  final Alignment cropAt;
   final Map<String, dynamic> fx;
   final VoidCallback onDragStart;
   final void Function(bool isText, double x, double y) onDrag;
@@ -64,18 +65,29 @@ class Preview extends StatelessWidget {
           ClipRect(
               child: Transform.scale(
                   scale: crop,
+                  alignment: cropAt,
                   child: FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: video))),
           if (logo != null)
             Align(
                 alignment: const Alignment(0.7, -0.8),
                 child: Image.file(File(logo!), width: 160)),
           if (fx['sticker'] != '')
-            draggable(
+            ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: player,
+              builder: (_, v, sticker) {
+                final at = (v.position.inMilliseconds - range.start) / (range.end - range.start);
+                return Visibility(
+                    visible: at >= (fx['stickerFrom'] as num) && at <= (fx['stickerTo'] as num),
+                    child: sticker!);
+              },
+              child: draggable(
                 false,
                 (fx['stickerX'] as num).toDouble(),
                 (fx['stickerY'] as num).toDouble(),
-                Text(fx['sticker'] as String,
-                    style: TextStyle(fontSize: (fx['stickerSize'] as num).toDouble()))),
+                Transform.rotate(
+                    angle: (fx['stickerTurn'] as num) * 3.14159265 / 180,
+                    child: Text(fx['sticker'] as String,
+                        style: TextStyle(fontSize: (fx['stickerSize'] as num).toDouble()))))),
           ValueListenableBuilder<VideoPlayerValue>(
               valueListenable: player,
               builder: (_, v, __) {

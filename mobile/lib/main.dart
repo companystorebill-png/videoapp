@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +13,8 @@ import 'login.dart';
 import 'options.dart';
 import 'timeline.dart';
 import 'preview.dart';
+import 'side_audio.dart';
+import 'full_preview.dart';
 import 'projects.dart';
 
 Future<void> main() async {
@@ -89,8 +93,18 @@ class _EditorState extends State<Editor> {
   Future<void> addClip() async {
     final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
     if (file == null || !mounted) return;
+    final probe = VideoPlayerController.file(File(file.path));
+    var len = 0;
+    try {
+      await probe.initialize();
+      len = probe.value.duration.inMilliseconds;
+    } catch (_) {
+    } finally {
+      await probe.dispose();
+    }
+    if (!mounted) return;
     remember();
-    setState(() => joins.add({'path': file.path, 'start': 0, 'end': 0}));
+    setState(() => joins.add({'path': file.path, 'start': 0, 'end': 0, 'len': len}));
   }
 
   void split() {
@@ -101,7 +115,7 @@ class _EditorState extends State<Editor> {
     }
     remember();
     setState(() {
-      joins.insert(0, {'path': source, 'start': at.round(), 'end': range.end.round()});
+      joins.insert(0, {'path': source, 'start': at.round(), 'end': range.end.round(), 'len': player!.value.duration.inMilliseconds});
       range = RangeValues(range.start, at);
       textSpan = const RangeValues(0, 1);
     });
@@ -193,6 +207,71 @@ class _EditorState extends State<Editor> {
     });
   }
 
+  final tune = SideAudio();
+  final voiceTrack = SideAudio();
+
+  void syncMusic() {
+    final video = player;
+    if (!mounted || video == null) return;
+    final at = (video.value.position.inMilliseconds - range.start.round()).clamp(0, 1 << 31);
+    final playing = video.value.isPlaying;
+    tune.sync(musicPath, playing, (fx['musicStart'] as num).round() * 1000 + at, musicVolume, true);
+    final voice = fx['voice'] as String;
+    // recording ke dauran purani voice na bajayein
+    voiceTrack.sync(voice == '' || recording ? null : voice, playing, at, 1, false);
+  }
+
+  /// Temp files mit sakti hain, is liye app ke folder mein copy rakhein.
+  Future<String> keep(String path) async {
+    final dir = await getApplicationDocumentsDirectory();
+    if (path.startsWith(dir.path) || !File(path).existsSync()) return path;
+    final name = path.split('/').last;
+    final copy = File('${dir.path}/$name');
+    if (copy.existsSync() && copy.lengthSync() == File(path).lengthSync()) {
+      return copy.path;
+    }
+    return (await File(path).copy(copy.path)).path;
+  }
+
+  Widget clipTrim(int i) {
+    final clip = joins[i];
+    final len = (clip['len'] as int? ?? 0).toDouble();
+    if (len <= 0) return const SizedBox();
+    final end = clip['end'] as int;
+    final values = RangeValues((clip['start'] as int).toDouble().clamp(0, len),
+        end > 0 ? end.toDouble().clamp(0, len) : len);
+    return Row(children: [
+      const SizedBox(width: 16),
+      Text('Video ${i + 2}'),
+      Expanded(
+          child: RangeSlider(
+              values: values,
+              max: len,
+              onChangeStart: (_) => remember(),
+              onChanged: busy
+                  ? null
+                  : (v) {
+                      if (v.end - v.start < 500) return;
+                      setState(() => joins[i] = {
+                            ...clip,
+                            'start': v.start.round(),
+                            'end': v.end >= len ? 0 : v.end.round(),
+                          });
+                    })),
+      Text('${((values.end - values.start) / 1000).toStringAsFixed(1)}s '),
+    ]);
+  }
+
+  Future<void> fullPreview() async {
+    await player!.pause();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => FullPreview(clips: [
+              {'path': source!, 'start': range.start.round(), 'end': range.end.round()},
+              ...joins,
+            ], speed: (fx['speed'] as num).toDouble(), volume: videoVolume)));
+  }
+
   Future<void> addLogo() async {
     final file = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (file == null || !mounted) return;
@@ -203,6 +282,7 @@ class _EditorState extends State<Editor> {
   @override
   void initState() {
     super.initState();
+    initDraft();
     channel.setMethodCallHandler((call) async {
       if (call.method == 'progress') progress.value = call.arguments as int;
     });
@@ -285,14 +365,70 @@ class _EditorState extends State<Editor> {
         .push<Map>(MaterialPageRoute(builder: (_) => const Projects()));
     if (!mounted) return;
     if (Api.token == null) return toLogin();
-    if (project == null) return;
+    if (project != null) await load(project);
+  }
+
+  Timer? autoSave;
+  File? draft;
+  bool saving = false;
+
+  Future<void> initDraft() async {
+    final dir = await getApplicationDocumentsDirectory();
+    if (!mounted) return;
+    setState(() => draft = File('${dir.path}/draft.json'));
+    autoSave = Timer.periodic(const Duration(seconds: 10), (_) => writeDraft());
+  }
+
+  Future<void> writeDraft() async {
+    if (saving || busy || recording || player == null || draft == null) return;
+    saving = true;
+    try {
+      final data = {
+        'local': await keep(source!),
+        'video_id': videoId,
+        'trim': [range.start.round(), range.end.round()],
+        'text': overlayText,
+        'music_id': musicId,
+        'text_color': textColor,
+        'text_size': textSize,
+        'text_pos': textPos,
+        'video_volume': videoVolume,
+        'music_volume': musicVolume,
+        'text_span': [textSpan.start, textSpan.end],
+        'clips': [
+          for (final c in joins)
+            {...c, 'path': c['path'] == source ? '' : await keep(c['path'] as String)}
+        ],
+        'logo_path': logo == null ? null : await keep(logo!),
+        'fx': {...fx, 'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String)},
+      };
+      final temp = File('${draft!.path}.tmp');
+      await temp.writeAsString(jsonEncode({'id': projectId, 'edit_data': data}));
+      await temp.rename(draft!.path);
+    } catch (_) {
+      // agli baar dobara koshish hogi
+    } finally {
+      saving = false;
+    }
+  }
+
+  Future<void> openDraft() async {
+    try {
+      await load(jsonDecode(await draft!.readAsString()) as Map);
+    } catch (_) {
+      show('Draft nahi khul saka');
+    }
+  }
+
+  Future<void> load(Map project) async {
     setState(() => busy = true);
     try {
       final data = project['edit_data'] as Map;
-      final id = data['video_id'] as int;
+      final id = data['video_id'] as int?;
       final dir = await getTemporaryDirectory();
-      final path = '${dir.path}/video_$id.mp4';
-      await Api.downloadVideo(id, path);
+      final local = data['local'] as String?;
+      final path = local ?? '${dir.path}/video_$id.mp4';
+      if (local == null) await Api.downloadVideo(id!, path);
       await open(path);
       int? music = data['music_id'] as int?;
       String? track;
@@ -311,7 +447,7 @@ class _EditorState extends State<Editor> {
       final max = player!.value.duration.inMilliseconds.toDouble();
       setState(() {
         videoId = id;
-        projectId = project['id'] as int;
+        projectId = project['id'] as int?;
         range = RangeValues((trim[0] as num).toDouble().clamp(0, max),
             (trim[1] as num).toDouble().clamp(0, max));
         overlayText = data['text'] as String? ?? '';
@@ -323,10 +459,25 @@ class _EditorState extends State<Editor> {
         musicId = music;
         musicPath = track;
         musicTitle = music == null ? null : 'Music';
+        joins = [
+          for (final c in (data['clips'] as List? ?? []))
+            if (c['path'] == '' || File(c['path'] as String).existsSync())
+              {
+                'path': c['path'] == '' ? path : c['path'] as String,
+                'start': c['start'] as int,
+                'end': c['end'] as int,
+                'len': c['len'] as int? ?? 0,
+              }
+        ];
+        final saved = data['logo_path'] as String?;
+        logo = saved != null && File(saved).existsSync() ? saved : null;
+        if (fx['voice'] != '' && !File(fx['voice'] as String).existsSync()) {
+          fx['voice'] = '';
+        }
         final span = data['text_span'] as List? ?? [0, 1];
         textSpan = RangeValues((span[0] as num).toDouble(), (span[1] as num).toDouble());
         fx = {...defaultFx(), ...?(data['fx'] as Map?)?.cast<String, dynamic>()};
-        for (final k in ['ratio', 'speed', 'bright', 'crop', 'contrast', 'saturation', 'textX', 'stickerX', 'stickerY', 'stickerSize', 'musicStart', 'pitch']) {
+        for (final k in ['ratio', 'speed', 'bright', 'crop', 'contrast', 'saturation', 'textX', 'stickerX', 'stickerY', 'stickerSize', 'musicStart', 'pitch', 'cropX', 'cropY', 'stickerTurn', 'stickerFrom', 'stickerTo']) {
           fx[k] = (fx[k] as num).toDouble();
         }
       });
@@ -399,7 +550,12 @@ class _EditorState extends State<Editor> {
         'text_pos': textPos,
         'video_volume': videoVolume,
         'music_volume': musicVolume,
-        'fx': fx,
+        'clips': [
+          for (final c in joins)
+            {...c, 'path': c['path'] == source ? '' : await keep(c['path'] as String)}
+        ],
+        'logo_path': logo == null ? null : await keep(logo!),
+        'fx': {...fx, 'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String)},
         'text_span': [textSpan.start, textSpan.end],
       });
     } catch (e) {
@@ -427,7 +583,9 @@ class _EditorState extends State<Editor> {
   }
 
   Future<void> open(String path) async {
-    final next = VideoPlayerController.file(File(path));
+    final next = VideoPlayerController.file(File(path),
+        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
+    next.addListener(syncMusic);
     await next.initialize();
     next.addListener(() {
       if (next.value.isPlaying &&
@@ -520,6 +678,9 @@ class _EditorState extends State<Editor> {
   @override
   void dispose() {
     player?.dispose();
+    autoSave?.cancel();
+    tune.dispose();
+    voiceTrack.dispose();
     super.dispose();
   }
 
@@ -544,7 +705,12 @@ class _EditorState extends State<Editor> {
       ]),
       body: SafeArea(
         child: p == null
-            ? Center(child: FilledButton(onPressed: pick, child: const Text('Video select karein')))
+            ? Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                FilledButton(onPressed: pick, child: const Text('Video select karein')),
+                if (draft?.existsSync() ?? false)
+                  TextButton(onPressed: busy ? null : openDraft, child: const Text('Pichla draft kholein')),
+              ]))
             : ListView(children: [
                 SizedBox(height: 280, child: Center(
                     child: Preview(
@@ -562,6 +728,7 @@ class _EditorState extends State<Editor> {
                         span: textSpan,
                         logo: logo,
                         crop: (fx['crop'] as num).toDouble(),
+                        cropAt: Alignment((fx['cropX'] as num).toDouble(), -(fx['cropY'] as num).toDouble()),
                         fx: fx,
                         onDragStart: remember,
                         onDrag: (isText, x, y) => setState(() {
@@ -622,6 +789,12 @@ class _EditorState extends State<Editor> {
                       remember();
                       setState(() => joins.removeAt(i));
                     }),
+                for (var i = 0; i < joins.length; i++) clipTrim(i),
+                if (joins.isNotEmpty)
+                  TextButton.icon(
+                      onPressed: busy ? null : fullPreview,
+                      icon: const Icon(Icons.playlist_play),
+                      label: const Text('Poora preview')),
                 Wrap(alignment: WrapAlignment.center, children: [
                   IconButton(
                       tooltip: 'Undo',
