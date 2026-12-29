@@ -6,9 +6,26 @@ import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import android.graphics.Color
 import android.net.Uri
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.util.Locale
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Typeface
+import android.os.Build
+import android.text.TextPaint
+import android.text.style.CharacterStyle
+import android.text.style.TypefaceSpan
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.Crop
+import androidx.media3.effect.HslAdjustment
+import androidx.media3.effect.MatrixTransformation
+import androidx.media3.effect.RgbMatrix
 import android.media.MediaMetadataRetriever
+import android.media.MediaRecorder
+import android.Manifest
+import android.content.pm.PackageManager
 import java.io.ByteArrayOutputStream
 import androidx.media3.effect.BitmapOverlay
 import android.os.Handler
@@ -44,6 +61,20 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private var running: Transformer? = null
+    private var recorder: MediaRecorder? = null
+    private var tts: TextToSpeech? = null
+
+    private fun lengthMs(path: String): Long {
+        val reader = MediaMetadataRetriever()
+        return try {
+            reader.setDataSource(path)
+            reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            reader.release()
+        }
+    }
     private var pending: MethodChannel.Result? = null
     private val handler = Handler(Looper.getMainLooper())
 
@@ -57,6 +88,69 @@ class MainActivity : FlutterActivity() {
                     pending?.error("cancelled", null, null)
                     pending = null
                     return@setMethodCallHandler result.success(null)
+                }
+                if (call.method == "record_start") {
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+                        return@setMethodCallHandler result.error("permission", null, null)
+                    }
+                    try {
+                        recorder = MediaRecorder().apply {
+                            setAudioSource(MediaRecorder.AudioSource.MIC)
+                            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                            setAudioSamplingRate(44100)
+                            setAudioEncodingBitRate(128000)
+                            setOutputFile(call.argument<String>("output")!!)
+                            prepare()
+                            start()
+                        }
+                        result.success(null)
+                    } catch (e: Exception) {
+                        recorder?.release()
+                        recorder = null
+                        result.error("record_failed", e.message, null)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "record_stop") {
+                    try {
+                        recorder?.stop()
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("record_failed", e.message, null)
+                    } finally {
+                        recorder?.release()
+                        recorder = null
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "speak") {
+                    tts?.shutdown()
+                    tts = TextToSpeech(this) { status ->
+                        val engine = tts
+                        val locale = if (call.argument<String>("lang") == "ur") Locale("ur", "PK") else Locale.US
+                        if (status != TextToSpeech.SUCCESS || engine == null) {
+                            result.error("tts", null, null)
+                        } else if (engine.setLanguage(locale) < TextToSpeech.LANG_AVAILABLE) {
+                            result.error("language", null, null)
+                        } else {
+                            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(id: String?) {}
+                                override fun onDone(id: String?) {
+                                    handler.post { result.success(null) }
+                                }
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(id: String?) {
+                                    handler.post { result.error("tts", null, null) }
+                                }
+                            })
+                            val code = engine.synthesizeToFile(
+                                call.argument<String>("words")!!, null, File(call.argument<String>("output")!!), "speech")
+                            if (code != TextToSpeech.SUCCESS) result.error("tts", null, null)
+                        }
+                    }
+                    return@setMethodCallHandler
                 }
                 if (call.method == "thumbs") {
                     val input = call.argument<String>("input")!!
@@ -95,6 +189,12 @@ class MainActivity : FlutterActivity() {
                 if (rotate != 0f) {
                     videoEffects.add(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotate).build())
                 }
+                val crop = call.argument<Number>("crop")!!.toFloat()
+                if (crop > 1f) videoEffects.add(Crop(-1f / crop, 1f / crop, -1f / crop, 1f / crop))
+                val contrast = call.argument<Number>("contrast")!!.toFloat()
+                if (contrast != 0f) videoEffects.add(Contrast(contrast))
+                val saturation = call.argument<Number>("saturation")!!.toFloat()
+                if (saturation != 0f) videoEffects.add(HslAdjustment.Builder().adjustSaturation(saturation).build())
                 val bright = call.argument<Number>("bright")!!.toFloat()
                 if (bright != 0f) videoEffects.add(Brightness(bright))
                 if (call.argument<Boolean>("gray") == true) videoEffects.add(RgbFilter.createGrayscaleFilter())
@@ -105,9 +205,32 @@ class MainActivity : FlutterActivity() {
                 }
                 val speed = call.argument<Number>("speed")!!.toFloat()
                 val audio = volume(call.argument<Number>("videoVolume")!!.toFloat()).toMutableList()
+                val pitch = call.argument<Number>("pitch")!!.toFloat()
+                if (speed != 1f || pitch != 1f) {
+                    audio.add(SonicAudioProcessor().apply { setSpeed(speed); setPitch(pitch) })
+                }
                 if (speed != 1f) {
-                    audio.add(SonicAudioProcessor().apply { setSpeed(speed) })
                     videoEffects.add(SpeedChangeEffect(speed))
+                }
+                // speed ke baad, taake waqt output video ke hisaab se ho
+                val length = call.argument<Number>("duration")!!.toLong().coerceAtLeast(1) * 1000
+                if (call.argument<Boolean>("zoom") == true) {
+                    videoEffects.add(object : MatrixTransformation {
+                        override fun getMatrix(presentationTimeUs: Long): Matrix {
+                            val scale = 1f + 0.3f * (presentationTimeUs.toFloat() / length).coerceIn(0f, 1f)
+                            return Matrix().apply { setScale(scale, scale) }
+                        }
+                    })
+                }
+                if (call.argument<Boolean>("fade") == true) {
+                    val alone = call.argument<List<Any>>("joins").isNullOrEmpty()
+                    videoEffects.add(object : RgbMatrix {
+                        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+                            var level = (presentationTimeUs / 700_000f).coerceIn(0f, 1f)
+                            if (alone) level = minOf(level, ((length - presentationTimeUs) / 700_000f).coerceIn(0f, 1f))
+                            return floatArrayOf(level, 0f, 0f, 0f, 0f, level, 0f, 0f, 0f, 0f, level, 0f, 0f, 0f, 0f, 1f)
+                        }
+                    })
                 }
                 var textEffect: Effect? = null
                 val text = call.argument<String>("text").orEmpty()
@@ -117,8 +240,19 @@ class MainActivity : FlutterActivity() {
                     styled.setSpan(ForegroundColorSpan(call.argument<Number>("color")!!.toInt()), 0, text.length, flag)
                     styled.setSpan(BackgroundColorSpan(Color.argb(160, 0, 0, 0)), 0, text.length, flag)
                     styled.setSpan(AbsoluteSizeSpan(call.argument<Number>("size")!!.toInt()), 0, text.length, flag)
+                    if (call.argument<Boolean>("nastaliq") == true && Build.VERSION.SDK_INT >= 28) {
+                        val font = Typeface.createFromAsset(assets, "flutter_assets/assets/urdu.ttf")
+                        styled.setSpan(TypefaceSpan(font), 0, text.length, flag)
+                    }
+                    if (call.argument<Boolean>("shadow") == true) {
+                        styled.setSpan(object : CharacterStyle() {
+                            override fun updateDrawState(paint: TextPaint) {
+                                paint.setShadowLayer(6f, 3f, 3f, Color.BLACK)
+                            }
+                        }, 0, text.length, flag)
+                    }
                     val position = StaticOverlaySettings.Builder()
-                        .setBackgroundFrameAnchor(0f, call.argument<Number>("position")!!.toFloat())
+                        .setBackgroundFrameAnchor(call.argument<Number>("textX")!!.toFloat(), call.argument<Number>("position")!!.toFloat())
                         .build()
                     val start = call.argument<Number>("textStart")!!.toLong() * 1000
                     val end = call.argument<Number>("textEnd")!!.toLong() * 1000
@@ -138,6 +272,15 @@ class MainActivity : FlutterActivity() {
                         videoEffects.add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(small, corner))))
                     }
                 }
+                val sticker = call.argument<String>("sticker").orEmpty()
+                if (sticker.isNotEmpty()) {
+                    val emoji = SpannableString(sticker)
+                    emoji.setSpan(AbsoluteSizeSpan(call.argument<Number>("stickerSize")!!.toInt()), 0, sticker.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    val place = StaticOverlaySettings.Builder()
+                        .setBackgroundFrameAnchor(call.argument<Number>("stickerX")!!.toFloat(), call.argument<Number>("stickerY")!!.toFloat())
+                        .build()
+                    videoEffects.add(OverlayEffect(listOf(TextOverlay.createStaticTextOverlay(emoji, place))))
+                }
                 val joinEffects = if (call.argument<Boolean>("timed") == true) videoEffects.filter { it !== textEffect } else videoEffects
                 val joined = call.argument<List<Map<String, Any>>>("joins").orEmpty().map { clip ->
                     val source = MediaItem.Builder().setUri(Uri.fromFile(File(clip["path"] as String)))
@@ -148,7 +291,7 @@ class MainActivity : FlutterActivity() {
                             MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build())
                     }
                     val sound = volume(call.argument<Number>("videoVolume")!!.toFloat()).toMutableList()
-                    if (speed != 1f) sound.add(SonicAudioProcessor().apply { setSpeed(speed) })
+                    if (speed != 1f || pitch != 1f) sound.add(SonicAudioProcessor().apply { setSpeed(speed); setPitch(pitch) })
                     EditedMediaItem.Builder(source.build())
                         .setEffects(Effects(sound, joinEffects))
                         .build()
@@ -158,7 +301,12 @@ class MainActivity : FlutterActivity() {
                     .build()
                 val sequences = mutableListOf(EditedMediaItemSequence.withAudioAndVideoFrom(listOf(video) + joined))
                 call.argument<String>("music")?.let { path ->
-                    val music = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(path))))
+                    val music = EditedMediaItem.Builder(MediaItem.Builder().setUri(Uri.fromFile(File(path)))
+                        .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(call.argument<Number>("musicStart")!!.toLong()
+                                .let { if (it * 1000 < lengthMs(path)) it * 1000 else 0L })
+                            .build())
+                        .build())
                         .setEffects(Effects(volume(call.argument<Number>("musicVolume")!!.toFloat()), emptyList()))
                         .build()
                     sequences.add(
@@ -169,6 +317,16 @@ class MainActivity : FlutterActivity() {
                     )
                 }
 
+                val voice = call.argument<String>("voice").orEmpty()
+                if (voice.isNotEmpty() && File(voice).length() > 0) {
+                    val spoken = MediaItem.Builder().setUri(Uri.fromFile(File(voice)))
+                    // voice video se lambi ho to kaat dein
+                    val total = call.argument<Number>("duration")!!.toLong()
+                    if (lengthMs(voice) > total) {
+                        spoken.setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(total).build())
+                    }
+                    sequences.add(EditedMediaItemSequence.withAudioFrom(listOf(EditedMediaItem.Builder(spoken.build()).build())))
+                }
                 val transformer = Transformer.Builder(this)
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {

@@ -124,6 +124,75 @@ class _EditorState extends State<Editor> {
     } catch (_) {}
   }
 
+  bool recording = false;
+
+  Future<void> record() async {
+    try {
+      if (!recording) {
+        final dir = await getTemporaryDirectory();
+        final path = '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+        await channel.invokeMethod('record_start', {'output': path});
+        remember();
+        setState(() {
+          recording = true;
+          fx['voice'] = path;
+        });
+        await player!.seekTo(Duration(milliseconds: range.start.round()));
+        await player!.play();
+      } else {
+        setState(() => recording = false);
+        await player!.pause();
+        await channel.invokeMethod('record_stop');
+      }
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      if (e.code != 'permission') setState(() => fx['voice'] = '');
+      show(e.code == 'permission'
+          ? 'Mic ki ijazat dein, phir dobara dabayein'
+          : 'Recording nahi hui');
+    }
+  }
+
+  Future<void> speak() async {
+    var words = '';
+    final lang = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Text se awaaz'),
+        content: TextField(maxLength: 300, maxLines: 3, onChanged: (v) => words = v),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, 'ur'), child: const Text('Urdu')),
+          TextButton(onPressed: () => Navigator.pop(dialog, 'en'), child: const Text('English')),
+        ],
+      ),
+    );
+    if (lang == null || words.trim().isEmpty || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final dir = await getTemporaryDirectory();
+      final path = '${dir.path}/tts_${DateTime.now().millisecondsSinceEpoch}.wav';
+      await channel.invokeMethod('speak', {'words': words, 'lang': lang, 'output': path});
+      remember();
+      fx['voice'] = path;
+      show('Awaaz tayar hai, export mein sunai degi');
+    } on PlatformException catch (e) {
+      show(e.code == 'language'
+          ? 'Ye zaban phone mein nahi. Settings mein Text-to-speech voice install karein'
+          : 'Awaaz nahi ban saki');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void enhance() {
+    remember();
+    setState(() {
+      fx['contrast'] = 0.1;
+      fx['saturation'] = 15.0;
+      fx['bright'] = 0.02;
+    });
+  }
+
   Future<void> addLogo() async {
     final file = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (file == null || !mounted) return;
@@ -257,7 +326,7 @@ class _EditorState extends State<Editor> {
         final span = data['text_span'] as List? ?? [0, 1];
         textSpan = RangeValues((span[0] as num).toDouble(), (span[1] as num).toDouble());
         fx = {...defaultFx(), ...?(data['fx'] as Map?)?.cast<String, dynamic>()};
-        for (final k in ['ratio', 'speed', 'bright']) {
+        for (final k in ['ratio', 'speed', 'bright', 'crop', 'contrast', 'saturation', 'textX', 'stickerX', 'stickerY', 'stickerSize', 'musicStart', 'pitch']) {
           fx[k] = (fx[k] as num).toDouble();
         }
       });
@@ -410,6 +479,7 @@ class _EditorState extends State<Editor> {
         'musicVolume': musicVolume,
         ...fx,
         'joins': joins,
+        'duration': ((range.end - range.start) / fx['speed']).round(),
         'textStart': (textSpan.start * (range.end - range.start) / fx['speed']).round(),
         'textEnd': (textSpan.end * (range.end - range.start) / fx['speed']).round(),
         'timed': textSpan.start > 0 || textSpan.end < 1,
@@ -490,7 +560,19 @@ class _EditorState extends State<Editor> {
                         pos: textPos,
                         range: range,
                         span: textSpan,
-                        logo: logo))),
+                        logo: logo,
+                        crop: (fx['crop'] as num).toDouble(),
+                        fx: fx,
+                        onDragStart: remember,
+                        onDrag: (isText, x, y) => setState(() {
+                              if (isText) {
+                                fx['textX'] = x;
+                                textPos = y;
+                              } else {
+                                fx['stickerX'] = x;
+                                fx['stickerY'] = y;
+                              }
+                            })))),
                 IconButton(onPressed: play, iconSize: 48, icon: const Icon(Icons.play_circle)),
                 RangeSlider(
                   values: range,
@@ -549,6 +631,23 @@ class _EditorState extends State<Editor> {
                       tooltip: 'Redo',
                       onPressed: busy || redos.isEmpty ? null : () => step(redos, undos),
                       icon: const Icon(Icons.redo)),
+                  TextButton.icon(
+                      onPressed: busy ? null : record,
+                      icon: Icon(recording ? Icons.stop : Icons.mic),
+                      label: Text(recording ? 'Record band karein' : 'Voice-over')),
+                  if (fx['voice'] != '' && !recording)
+                    TextButton(
+                        onPressed: busy ? null : () {
+                          remember();
+                          setState(() => fx['voice'] = '');
+                        },
+                        child: const Text('Voice hatayein')),
+                  TextButton(
+                      onPressed: busy || recording ? null : speak,
+                      child: const Text('Text se awaaz')),
+                  TextButton(
+                      onPressed: busy ? null : enhance,
+                      child: const Text('Auto enhance')),
                   TextButton(
                       onPressed: busy ? null : addClip,
                       child: Text('Clip jorein (${joins.length})')),

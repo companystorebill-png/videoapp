@@ -8,7 +8,30 @@ class Preview extends StatelessWidget {
       required this.height, required this.turns, required this.gray,
       required this.bright, required this.text, required this.color,
       required this.textSize, required this.pos, required this.range,
-      required this.span, this.logo});
+      required this.span, this.logo, this.crop = 1,
+      required this.fx, required this.onDragStart, required this.onDrag});
+  final double crop;
+  final Map<String, dynamic> fx;
+  final VoidCallback onDragStart;
+  final void Function(bool isText, double x, double y) onDrag;
+
+  /// Daba kar rakhein, phir khisakayein. x, y: -1 se 1 (upar +).
+  static Offset _from = Offset.zero;
+
+  Widget draggable(bool isText, double x, double y, Widget child) {
+    return Align(
+        alignment: Alignment(x, -y),
+        child: GestureDetector(
+            onLongPressStart: (_) {
+              _from = Offset(x, y);
+              onDragStart();
+            },
+            onLongPressMoveUpdate: (d) => onDrag(
+                isText,
+                (_from.dx + d.localOffsetFromOrigin.dx * 2 / width).clamp(-1.0, 1.0),
+                (_from.dy - d.localOffsetFromOrigin.dy * 2 / height).clamp(-1.0, 1.0)),
+            child: child));
+  }
   final VideoPlayerController player;
   final double width, height, bright, textSize, pos;
   final int turns, color;
@@ -38,11 +61,21 @@ class Preview extends StatelessWidget {
         width: width,
         height: height,
         child: Stack(fit: StackFit.expand, children: [
-          FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: video),
+          ClipRect(
+              child: Transform.scale(
+                  scale: crop,
+                  child: FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: video))),
           if (logo != null)
             Align(
                 alignment: const Alignment(0.7, -0.8),
                 child: Image.file(File(logo!), width: 160)),
+          if (fx['sticker'] != '')
+            draggable(
+                false,
+                (fx['stickerX'] as num).toDouble(),
+                (fx['stickerY'] as num).toDouble(),
+                Text(fx['sticker'] as String,
+                    style: TextStyle(fontSize: (fx['stickerSize'] as num).toDouble()))),
           ValueListenableBuilder<VideoPlayerValue>(
               valueListenable: player,
               builder: (_, v, __) {
@@ -51,11 +84,17 @@ class Preview extends StatelessWidget {
                 if (text.isEmpty || at < span.start || at > span.end) {
                   return const SizedBox();
                 }
-                return Align(
-                    alignment: Alignment(0, -pos),
-                    child: Text(text,
+                return draggable(
+                    true,
+                    (fx['textX'] as num).toDouble(),
+                    pos,
+                    Text(text,
                         textAlign: TextAlign.center,
                         style: TextStyle(
+                            fontFamily: fx['nastaliq'] == true ? 'Nastaliq' : null,
+                            shadows: fx['shadow'] == true
+                                ? const [Shadow(blurRadius: 6, offset: Offset(3, 3))]
+                                : null,
                             color: Color(color),
                             backgroundColor: const Color(0x99000000),
                             fontSize: textSize)));
