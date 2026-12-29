@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'api.dart';
@@ -142,6 +143,7 @@ class _EditorState extends State<Editor> {
   }
 
   bool recording = false;
+  int tab = 0;
 
   Future<void> record() async {
     try {
@@ -442,10 +444,21 @@ class _EditorState extends State<Editor> {
     await player!.pause();
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => FullPreview(clips: [
+        builder: (_) => FullPreview(
+            sound: (at, playing) {
+              tune.sync(musicPath, playing, (fx['musicStart'] as num).round() * 1000 + at, musicVolume, true);
+              final voice = fx['voice'] as String;
+              voiceTrack.sync(voice == '' ? null : voice, playing, at, 1, false);
+              final effect = fx['sfx'] as String;
+              effectTrack.sync(effect == '' ? null : effect, playing, at, 1, false);
+            },
+            frame: (p, i, count, clip) => frame(p, index: i, count: count, clip: clip),
+            clips: [
               {'path': source!, 'start': range.start.round(), 'end': range.end.round()},
               ...joins.where((c) => (c['freeze'] ?? 0) == 0),
             ], speed: (fx['speed'] as num).toDouble(), volume: videoVolume)));
+    // wapas aane par saari awaaz rokein
+    syncMusic();
   }
 
   Future<void> addLogo() async {
@@ -630,6 +643,7 @@ class _EditorState extends State<Editor> {
       setState(() {
         videoId = id;
         projectId = project['id'] as int?;
+        title = project['title'] as String?;
         range = RangeValues((trim[0] as num).toDouble().clamp(0, max),
             (trim[1] as num).toDouble().clamp(0, max));
         overlayText = data['text'] as String? ?? '';
@@ -733,11 +747,14 @@ class _EditorState extends State<Editor> {
       .pushReplacement(MaterialPageRoute(builder: (_) => const Login()));
 
   Future<void> saveProject() async {
+    final name = await askTitle();
+    if (name == null || !mounted) return;
     setState(() => busy = true);
     var message = 'Project save ho gaya';
     try {
       videoId ??= await Api.upload(source!);
-      projectId = await Api.saveProject(projectId, 'Video $videoId', {
+      title = name.isEmpty ? 'Video $videoId' : name;
+      projectId = await Api.saveProject(projectId, title!, {
         'video_id': videoId,
         'trim': [range.start.round(), range.end.round()],
         'text': overlayText,
@@ -771,11 +788,13 @@ class _EditorState extends State<Editor> {
   }
 
   Future<void> logout() async {
+    if (!await confirm('Logout karein?')) return;
     await Api.logout();
     if (mounted) toLogin();
   }
 
   Future<void> pick() async {
+    if (player != null && !await confirm('Nayi video chunein? Abhi ki editing hat jayegi')) return;
     final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
     if (file == null) return;
     try {
@@ -814,6 +833,7 @@ class _EditorState extends State<Editor> {
       redos.clear();
       videoId = null;
       projectId = null;
+      title = null;
       range = RangeValues(0, next.value.duration.inMilliseconds.toDouble());
     });
     loadThumbs(path);
@@ -823,6 +843,7 @@ class _EditorState extends State<Editor> {
     setState(() => busy = true);
     progress.value = 0;
     var message = 'Video gallery mein save ho gayi';
+    String? done;
     try {
       final dir = await getTemporaryDirectory();
       final out = '${dir.path}/trim_${DateTime.now().millisecondsSinceEpoch}.mp4';
@@ -852,6 +873,7 @@ class _EditorState extends State<Editor> {
         'height': outputSize()[1],
       });
       await Gal.putVideo(out);
+      done = out;
     } on PlatformException catch (e) {
       message = e.code == 'cancelled' ? 'Export cancel ho gaya' : 'Export nahi ho saka';
     } catch (e) {
@@ -860,14 +882,56 @@ class _EditorState extends State<Editor> {
     progress.value = null;
     if (!mounted) return;
     setState(() => busy = false);
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(message),
+        action: done == null
+            ? null
+            : SnackBarAction(
+                label: 'Share',
+                onPressed: () => SharePlus.instance.share(ShareParams(files: [XFile(done!)])))));
   }
 
   String time(double ms) => '${(ms / 1000).toStringAsFixed(1)}s';
 
+  /// Play / pause. Ruki hui jagah se aage chalti hai.
   void play() {
-    player!.seekTo(Duration(milliseconds: range.start.round()));
-    player!.play();
+    final p = player!;
+    if (p.value.isPlaying) {
+      p.pause();
+      return;
+    }
+    final at = p.value.position.inMilliseconds;
+    if (at < range.start || at >= range.end - 100) {
+      p.seekTo(Duration(milliseconds: range.start.round()));
+    }
+    p.play();
+  }
+
+  Future<bool> confirm(String question) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(title: Text(question), actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Nahi')),
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Haan')),
+        ]),
+      ) ==
+      true;
+
+  String? title;
+
+  Future<String?> askTitle() {
+    var value = title ?? '';
+    return showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Project ka naam'),
+        content: TextFormField(initialValue: value, maxLength: 120, onChanged: (v) => value = v),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(dialog, value.trim()), child: const Text('Save')),
+        ],
+      ),
+    );
   }
 
   Widget volume(String label, double value, void Function(double) set) =>
@@ -891,48 +955,25 @@ class _EditorState extends State<Editor> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final p = player;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Video editor'), actions: [
-        IconButton(
-            tooltip: 'Saved projects',
-            onPressed: busy ? null : openProjects,
-            icon: const Icon(Icons.folder)),
-        IconButton(onPressed: busy ? null : pick, icon: const Icon(Icons.video_library)),
-        IconButton(
-            tooltip: 'Upload aur project save',
-            onPressed: busy || source == null ? null : saveProject,
-            icon: const Icon(Icons.cloud_upload)),
-        IconButton(
-            tooltip: 'Logout',
-            onPressed: busy ? null : logout,
-            icon: const Icon(Icons.logout)),
-      ]),
-      body: SafeArea(
-        child: p == null
-            ? Center(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                FilledButton(onPressed: pick, child: const Text('Video select karein')),
-                if (draft?.existsSync() ?? false)
-                  TextButton(onPressed: busy ? null : openDraft, child: const Text('Pichla draft kholein')),
-              ]))
-            : ListView(children: [
-                SizedBox(height: 280, child: Center(
-                    child: Preview(
+  bool get timed => textSpan.start > 0 || textSpan.end < 1;
+
+  /// Preview, sab effects ke saath. Main screen aur Poora preview dono ke liye.
+  Widget frame(VideoPlayerController p, {int index = 0, int count = 1, RangeValues? clip}) =>
+      Preview(
                         player: p,
                         width: outputSize()[0] > 0 ? outputSize()[0].toDouble() : (fx['rotate'] % 180 == 0 ? p.value.size.width : p.value.size.height),
                         height: outputSize()[1] > 0 ? outputSize()[1].toDouble() : (fx['rotate'] % 180 == 0 ? p.value.size.height : p.value.size.width),
                         turns: (4 - (fx['rotate'] as int) ~/ 90) % 4,
                         gray: fx['gray'] as bool,
                         bright: (fx['bright'] as num).toDouble(),
-                        text: overlayText,
+                        text: index > 0 && timed ? '' : overlayText,
                         color: textColor,
                         textSize: textSize,
                         pos: textPos,
-                        range: range,
-                        span: textSpan,
+                        range: clip ?? range,
+        index: index,
+        count: count,
+                        span: index > 0 ? const RangeValues(0, 1) : textSpan,
                         logo: logo,
                         crop: (fx['crop'] as num).toDouble(),
                         cropAt: Alignment((fx['cropX'] as num).toDouble(), -(fx['cropY'] as num).toDouble()),
@@ -946,39 +987,13 @@ class _EditorState extends State<Editor> {
                                 fx['stickerX'] = x;
                                 fx['stickerY'] = y;
                               }
-                            })))),
-                IconButton(onPressed: play, iconSize: 48, icon: const Icon(Icons.play_circle)),
-                RangeSlider(
-                  values: range,
-                  max: p.value.duration.inMilliseconds.toDouble(),
-                  onChangeStart: (_) => remember(),
-                  onChanged: busy
-                      ? null
-                      : (v) {
-                          if (v.end - v.start < 500) return;
-                          p.pause();
-                          p.seekTo(Duration(milliseconds: (v.start != range.start ? v.start : v.end).round()));
-                          setState(() => range = v);
-                        },
-                ),
-                Text('${time(range.start)} se ${time(range.end)}'),
-                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  TextButton.icon(
-                      onPressed: busy ? null : editText,
-                      icon: const Icon(Icons.title),
-                      label: Text(overlayText.isEmpty ? 'Text' : 'Text badlein')),
-                  TextButton.icon(
-                      onPressed: busy ? null : chooseMusic,
-                      icon: const Icon(Icons.music_note),
-                      label: Text(musicTitle ?? 'Music')),
-                ]),
-                volume('Video awaaz', videoVolume, (v) {
-                  videoVolume = v;
-                  p.setVolume(v);
-                }),
-                if (musicPath != null)
-                  volume('Music awaaz', musicVolume, (v) => musicVolume = v),
-                TextButton.icon(
+                            }));
+
+  /// Chune hue tab ke tools.
+  List<Widget> tools(VideoPlayerController p) => switch (tab) {
+        0 => [
+            Wrap(alignment: WrapAlignment.center, children: [
+TextButton.icon(
                     onPressed: busy ? null : split,
                     icon: const Icon(Icons.content_cut),
                     label: const Text('Split')),
@@ -1004,7 +1019,17 @@ class _EditorState extends State<Editor> {
                     onPressed: busy ? null : autoCut,
                     icon: const Icon(Icons.auto_fix_high),
                     label: const Text('Khamoshi kaatein')),
-                Timeline(
+TextButton(
+                      onPressed: busy ? null : addClip,
+                      child: Text('Clip jorein (${joins.length})')),
+]),
+            if (joins.isNotEmpty) TextButton.icon(
+                      onPressed: busy ? null : fullPreview,
+                      icon: const Icon(Icons.playlist_play),
+                      label: const Text('Poora preview')),
+            if (joins.isNotEmpty)
+              const Text('Clip par tap: aage-peeche. Der tak dabayein: hatayein', textAlign: TextAlign.center),
+            Timeline(
                     thumbs: thumbs,
                     onMoveClip: moveClip,
                     clips: joins.length,
@@ -1036,27 +1061,32 @@ class _EditorState extends State<Editor> {
                       remember();
                       setState(() => joins.insert(to, joins.removeAt(from)));
                     }),
-                if (joins.isNotEmpty)
-                  TextButton.icon(
-                      onPressed: busy ? null : fullPreview,
-                      icon: const Icon(Icons.playlist_play),
-                      label: const Text('Poora preview')),
-                Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+          ],
+        1 => [
+            const Text('Text ya sticker khiskane ke liye der tak dabayein', textAlign: TextAlign.center),
+            Wrap(alignment: WrapAlignment.center, children: [
+TextButton.icon(
+                      onPressed: busy ? null : editText,
+                      icon: const Icon(Icons.title),
+                      label: Text(overlayText.isEmpty ? 'Text' : 'Text badlein')),
+TextButton(
+                      onPressed: busy ? null : addLogo,
+                      child: Text(logo == null ? 'Logo' : 'Logo badlein')),
+]),
+            Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
                   for (final t in templates)
                     ActionChip(
                         label: Text(t.name),
                         onPressed: busy ? null : () => useTemplate(t)),
                 ]),
-                Wrap(alignment: WrapAlignment.center, children: [
-                  IconButton(
-                      tooltip: 'Undo',
-                      onPressed: busy || undos.isEmpty ? null : () => step(undos, redos),
-                      icon: const Icon(Icons.undo)),
-                  IconButton(
-                      tooltip: 'Redo',
-                      onPressed: busy || redos.isEmpty ? null : () => step(redos, undos),
-                      icon: const Icon(Icons.redo)),
-                  TextButton.icon(
+          ],
+        2 => [
+            Wrap(alignment: WrapAlignment.center, children: [
+TextButton.icon(
+                      onPressed: busy ? null : chooseMusic,
+                      icon: const Icon(Icons.music_note),
+                      label: Text(musicTitle ?? 'Music')),
+TextButton.icon(
                       onPressed: busy ? null : record,
                       icon: Icon(recording ? Icons.stop : Icons.mic),
                       label: Text(recording ? 'Record band karein' : 'Voice-over')),
@@ -1070,10 +1100,7 @@ class _EditorState extends State<Editor> {
                   TextButton(
                       onPressed: busy || recording ? null : speak,
                       child: const Text('Text se awaaz')),
-                  TextButton(
-                      onPressed: busy ? null : enhance,
-                      child: const Text('Auto enhance')),
-                  PopupMenuButton<String>(
+PopupMenuButton<String>(
                       enabled: !busy,
                       onSelected: addSfx,
                       itemBuilder: (_) => const [
@@ -1083,23 +1110,115 @@ class _EditorState extends State<Editor> {
                         PopupMenuItem(value: '', child: Text('Saare effects hatayein')),
                       ],
                       child: const Padding(padding: EdgeInsets.all(12), child: Text('Sound effect'))),
-                  TextButton(
+]),
+            volume('Video awaaz', videoVolume, (v) {
+                  videoVolume = v;
+                  p.setVolume(v);
+                }),
+                if (musicPath != null)
+                  volume('Music awaaz', musicVolume, (v) => musicVolume = v),
+          ],
+        3 => [
+            Wrap(alignment: WrapAlignment.center, children: [
+TextButton(
+                      onPressed: busy ? null : enhance,
+                      child: const Text('Auto enhance')),
+TextButton(
                       onPressed: busy ? null : pip,
                       child: Text(fx['pip'] == '' ? 'Video par video' : 'Chhoti video hatayein')),
                   TextButton(
                       onPressed: busy ? null : greenImage,
                       child: const Text('Green screen tasveer')),
-                  TextButton(
-                      onPressed: busy ? null : addClip,
-                      child: Text('Clip jorein (${joins.length})')),
-                  TextButton(
-                      onPressed: busy ? null : addLogo,
-                      child: Text(logo == null ? 'Logo' : 'Logo badlein')),
-                ]),
-                TextButton.icon(
+]),
+          ],
+        _ => [
+            TextButton.icon(
                     onPressed: busy ? null : options,
                     icon: const Icon(Icons.tune),
                     label: const Text('Size, speed, filter')),
+          ],
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final p = player;
+    return Scaffold(
+      appBar: AppBar(titleSpacing: 8, actions: [
+        IconButton(
+            tooltip: 'Saved projects',
+            onPressed: busy ? null : openProjects,
+            icon: const Icon(Icons.folder)),
+        IconButton(onPressed: busy ? null : pick, icon: const Icon(Icons.video_library)),
+        IconButton(
+            tooltip: 'Upload aur project save',
+            onPressed: busy || source == null ? null : saveProject,
+            icon: const Icon(Icons.cloud_upload)),
+        IconButton(
+            tooltip: 'Logout',
+            onPressed: busy ? null : logout,
+            icon: const Icon(Icons.logout)),
+        if (p != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: FilledButton(
+                onPressed: busy ? null : save, child: const Text('Export')),
+          ),
+      ]),
+      bottomNavigationBar: p == null
+          ? null
+          : NavigationBar(
+              selectedIndex: tab,
+              onDestinationSelected: (i) => setState(() => tab = i),
+              destinations: const [
+                NavigationDestination(icon: Icon(Icons.content_cut), label: 'Cut'),
+                NavigationDestination(icon: Icon(Icons.title), label: 'Text'),
+                NavigationDestination(icon: Icon(Icons.music_note), label: 'Audio'),
+                NavigationDestination(icon: Icon(Icons.auto_fix_high), label: 'Effects'),
+                NavigationDestination(icon: Icon(Icons.tune), label: 'Size'),
+              ]),
+      body: SafeArea(
+        child: p == null
+            ? Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                FilledButton(onPressed: pick, child: const Text('Video select karein')),
+                if (draft?.existsSync() ?? false)
+                  TextButton(onPressed: busy ? null : openDraft, child: const Text('Pichla draft kholein')),
+              ]))
+            : Column(children: [
+                Expanded(child: Center(child: frame(p, count: joins.length + 1))),
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  IconButton(
+                      tooltip: 'Undo',
+                      onPressed: busy || undos.isEmpty ? null : () => step(undos, redos),
+                      icon: const Icon(Icons.undo)),
+                  ValueListenableBuilder<VideoPlayerValue>(
+                      valueListenable: p,
+                      builder: (_, v, __) => Row(mainAxisSize: MainAxisSize.min, children: [
+                            IconButton(
+                                onPressed: play,
+                                iconSize: 44,
+                                icon: Icon(v.isPlaying ? Icons.pause_circle : Icons.play_circle)),
+                            Text(time(v.position.inMilliseconds.toDouble())),
+                          ])),
+                  IconButton(
+                      tooltip: 'Redo',
+                      onPressed: busy || redos.isEmpty ? null : () => step(redos, undos),
+                      icon: const Icon(Icons.redo)),
+                ]),
+                RangeSlider(
+                  values: range,
+                  max: p.value.duration.inMilliseconds.toDouble(),
+                  onChangeStart: (_) => remember(),
+                  onChanged: busy
+                      ? null
+                      : (v) {
+                          if (v.end - v.start < 500) return;
+                          p.pause();
+                          p.seekTo(Duration(milliseconds: (v.start != range.start ? v.start : v.end).round()));
+                          setState(() => range = v);
+                        },
+                ),
+                Text('${time(range.start)} se ${time(range.end)}'),
                 ValueListenableBuilder<int?>(
                     valueListenable: progress,
                     builder: (_, value, __) => value == null
@@ -1112,10 +1231,9 @@ class _EditorState extends State<Editor> {
                                 onPressed: () => channel.invokeMethod('cancel'),
                                 child: const Text('Cancel')),
                           ])),
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: FilledButton(onPressed: busy ? null : save, child: Text(busy ? 'Intezar karein…' : 'Video export karein')),
-                ),
+                SizedBox(
+                    height: 190,
+                    child: ListView(key: ValueKey(tab), children: tools(p))),
               ]),
       ),
     );

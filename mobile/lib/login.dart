@@ -13,6 +13,7 @@ class _LoginState extends State<Login> {
   final user = TextEditingController();
   final password = TextEditingController();
   bool busy = false;
+  bool hidden = true;
 
   Future<void> submit(bool register) async {
     setState(() => busy = true);
@@ -43,15 +44,16 @@ class _LoginState extends State<Login> {
       appBar: AppBar(title: const Text('Login')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         TextField(
-            controller: server,
-            decoration: const InputDecoration(labelText: 'Server address')),
-        TextField(
             controller: user,
             decoration: const InputDecoration(labelText: 'Username')),
         TextField(
             controller: password,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'Password')),
+            obscureText: hidden,
+            decoration: InputDecoration(
+                labelText: 'Password',
+                suffixIcon: IconButton(
+                    onPressed: () => setState(() => hidden = !hidden),
+                    icon: Icon(hidden ? Icons.visibility : Icons.visibility_off)))),
         const SizedBox(height: 24),
         FilledButton(
             onPressed: busy ? null : () => submit(false),
@@ -59,6 +61,15 @@ class _LoginState extends State<Login> {
         TextButton(
             onPressed: busy ? null : () => submit(true),
             child: const Text('Naya account banayein')),
+        ExpansionTile(
+            title: const Text('Server settings'),
+            initiallyExpanded: Api.base.contains('127.0.0.1'),
+            maintainState: true,
+            children: [
+              TextField(
+                  controller: server,
+                  decoration: const InputDecoration(labelText: 'Server address')),
+            ]),
       ]),
     );
   }
