@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
+from core.captions import Captions
 from core.api import Login, MusicDownload, MusicList, Projects, Register, VideoDelete, VideoDownload, Videos
 
 router = DefaultRouter()
@@ -14,5 +15,6 @@ urlpatterns = [
     path("api/videos/", Videos.as_view()),
     path("api/videos/<int:pk>/", VideoDelete.as_view()),
     path("api/videos/<int:pk>/download/", VideoDownload.as_view()),
+    path("api/videos/<int:pk>/captions/", Captions.as_view()),
     path("api/", include(router.urls)),
 ]

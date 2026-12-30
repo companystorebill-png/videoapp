@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'templates.dart';
 
 Map<String, dynamic> defaultFx() => {
       'ratio': 0.0, 'rotate': 0, 'speed': 1.0,
       'bright': 0.0, 'gray': false, 'quality': 0, 'crop': 1.0,
       'contrast': 0.0, 'saturation': 0.0, 'fade': false, 'zoom': false,
-      'textX': 0.0, 'nastaliq': false, 'shadow': false, 'sticker': '',
+      'textX': 0.0, 'texts': <dynamic>[], 'audios': <dynamic>[], 'videos': <dynamic>[], 'captions': <dynamic>[], 'captionStyle': 'plain', 'keys': <String, dynamic>{}, 'textKeys': <String, dynamic>{}, 'nastaliq': false, 'shadow': false, 'sticker': '',
       'stickerX': 0.0, 'stickerY': 0.5, 'stickerSize': 120.0,
       'musicStart': 0.0, 'pip': '', 'pipCorner': 'tr', 'mask': 'none', 'chroma': 'none', 'chromaImage': '', 'audioFade': false, 'denoise': false, 'sfx': '', 'sfxList': [], 'zoomFrom': 1.0, 'zoomTo': 1.0, 'transition': 'none', 'effect': 'none',
       'panFromX': 0.0, 'panFromY': 0.0, 'panToX': 0.0, 'panToY': 0.0, 'textAnim': 'none', 'stickerFrom': 0.0, 'stickerTo': 1.0, 'stickerTurn': 0.0, 'fps': 0, 'cropX': 0.0, 'cropY': 0.0, 'pitch': 1.0, 'voice': '',
@@ -35,7 +36,7 @@ Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
               pick('Quality', 'quality', {'Original': 0, '720p': 720, '1080p': 1080, '4K': 2160}),
               pick('Urdu Nastaliq', 'nastaliq', {'Band': false, 'Chalu': true}),
               pick('Text shadow', 'shadow', {'Band': false, 'Chalu': true}),
-              pick('Sticker', 'sticker', {'Koi nahi': '', '😀': '😀', '❤️': '❤️', '🔥': '🔥', '⭐': '⭐', '🌙': '🌙'}),
+              pick('Sticker', 'sticker', {'Koi nahi': '', for (final e in stickerEmojis) e: e}),
               const Text('Sticker size'),
               Slider(
                   value: (fx['stickerSize'] as num).toDouble(),
@@ -71,8 +72,8 @@ Future<void> showOptions(BuildContext context, Map<String, dynamic> fx) =>
               pick('Green screen', 'chroma', {'Band': 'none', 'Kala': 'black', 'Safed': 'white', 'Neela': 'blue', 'Meri tasveer': 'image'}),
               pick('Chhoti video ki jagah', 'pipCorner', {'Upar baen': 'tl', 'Upar daen': 'tr', 'Neeche baen': 'bl', 'Neeche daen': 'br'}),
               pick('Fade in/out', 'fade', {'Band': false, 'Chalu': true}),
-              pick('Transition', 'transition', {'Koi nahi': 'none', 'Kala fade': 'black', 'Safed flash': 'white', 'Zoom': 'zoom'}),
-              pick('Effect', 'effect', {'Koi nahi': 'none', 'Sepia': 'sepia', 'Ulte rang': 'invert', 'Garam': 'warm', 'Thanda': 'cool', 'Aaina': 'mirror'}),
+              pick('Transition', 'transition', {'Koi nahi': 'none', 'Kala fade': 'black', 'Safed flash': 'white', 'Zoom': 'zoom', 'Daen slide': 'slide', 'Upar slide': 'up', 'Palatna': 'flip', 'Sikurna': 'shrink'}),
+              pick('Effect', 'effect', {'Koi nahi': 'none', 'Sepia': 'sepia', 'Ulte rang': 'invert', 'Garam': 'warm', 'Thanda': 'cool', 'Aaina': 'mirror', 'Vintage': 'vintage', 'Chamakdar': 'vivid', 'Noir': 'noir', 'Gulabi': 'pink', 'Cinema': 'cinema', 'Dhundla naram': 'soft', 'Sabz': 'forest', 'Raat': 'night'}),
               for (final k in const [
                 ['Shuru ki jagah: baen / daen', 'panFromX'],
                 ['Shuru ki jagah: neeche / upar', 'panFromY'],

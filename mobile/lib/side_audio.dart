@@ -30,7 +30,9 @@ class SideAudio {
         await audio.seekTo(Duration(milliseconds: atMs));
         await audio.setVolume(volume);
         await audio.play();
-      } else if (!playing && audio.value.isPlaying) {
+      } else if (playing) {
+        await audio.setVolume(volume); // fade ke liye
+      } else if (audio.value.isPlaying) {
         await audio.pause();
       }
     } catch (_) {

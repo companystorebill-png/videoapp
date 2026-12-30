@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
@@ -16,8 +17,10 @@ import 'timeline.dart';
 import 'preview.dart';
 import 'side_audio.dart';
 import 'sfx.dart';
-import 'clip_strip.dart';
 import 'templates.dart';
+import 'caption_style.dart';
+import 'fade.dart';
+import 'keyframes.dart';
 import 'full_preview.dart';
 import 'projects.dart';
 
@@ -59,6 +62,7 @@ class _EditorState extends State<Editor> {
   List<Map<String, dynamic>> joins = [];
   List<Uint8List> thumbs = [];
   RangeValues textSpan = const RangeValues(0, 1);
+      resetTexts();
   String? logo;
   final undos = <Map<String, dynamic>>[];
   final redos = <Map<String, dynamic>>[];
@@ -75,6 +79,7 @@ class _EditorState extends State<Editor> {
   }
 
   void step(List<Map<String, dynamic>> from, List<Map<String, dynamic>> to) {
+    scrub(null);
     to.add(snapshot());
     final s = from.removeLast();
     setState(() {
@@ -122,17 +127,10 @@ class _EditorState extends State<Editor> {
       joins.insert(0, {'path': source, 'start': at.round(), 'end': range.end.round(), 'len': player!.value.duration.inMilliseconds});
       range = RangeValues(range.start, at);
       textSpan = const RangeValues(0, 1);
+      resetTexts();
     });
   }
 
-  void moveClip(int i) {
-    if (busy || joins.length < 2) return;
-    remember();
-    setState(() {
-      final clip = joins.removeAt(i);
-      joins.insert((i + 1) % (joins.length + 1), clip);
-    });
-  }
 
   Future<void> loadThumbs(String path) async {
     setState(() => thumbs = []);
@@ -162,6 +160,11 @@ class _EditorState extends State<Editor> {
         setState(() => recording = false);
         await player!.pause();
         await channel.invokeMethod('record_stop');
+        final path = fx['voice'] as String;
+        if (path != '' && mounted) {
+          setState(() => fx = {...fx, 'voice': ''});
+          await addAudio(path, 'Voice-over', 0);
+        }
       }
     } on PlatformException catch (e) {
       if (!mounted) return;
@@ -215,6 +218,385 @@ class _EditorState extends State<Editor> {
   final tune = SideAudio();
   final voiceTrack = SideAudio();
   final effectTrack = SideAudio();
+  final layerAudio = List.generate(6, (_) => SideAudio());
+
+  List<Map<String, dynamic>> items(String key) => [
+        for (final l in (fx[key] as List? ?? [])) Map<String, dynamic>.from(l as Map)
+      ];
+
+  /// Export wali video ki lambai (ms).
+  double get outputMs {
+    final speed = (fx['speed'] as num).toDouble();
+    var total = (range.end - range.start) / speed;
+    for (final c in joins) {
+      final still = c['freeze'] as int? ?? 0;
+      final end = c['end'] as int;
+      total += still > 0
+          ? still
+          : ((end > 0 ? end : c['len'] as int? ?? 0) - (c['start'] as int)) / (speed * (c['rate'] as num? ?? 1));
+    }
+    return max(total, 1.0);
+  }
+
+  void playLayers(int at, bool playing) {
+    final list = items('audios');
+    for (var i = 0; i < layerAudio.length; i++) {
+      final l = i < list.length ? list[i] : null;
+      final from = (l?['at'] as num? ?? 0).toInt();
+      final len = (l?['len'] as num? ?? 0).toInt();
+      layerAudio[i].sync(l?['path'] as String?, playing && at >= from && at < from + len,
+          (l?['in'] as num? ?? 0).toInt() + max(at - from, 0),
+          l == null
+              ? 1
+              : layerVolume(l, max(at - from, 0), range.start + at * (fx['speed'] as num)),
+          false);
+    }
+  }
+
+  int playheadMs() => max(0,
+      ((player!.value.position.inMilliseconds - range.start) / (fx['speed'] as num)).round());
+
+  Future<void> addAudio(String path, String name, [int? at]) async {
+    if (items('audios').length >= layerAudio.length) {
+      show('Zyada se zyada ${layerAudio.length} audio layers');
+      return;
+    }
+    final start = at ?? playheadMs();
+    final probe = VideoPlayerController.file(File(path));
+    var len = 0;
+    try {
+      await probe.initialize();
+      len = probe.value.duration.inMilliseconds;
+    } catch (_) {
+    } finally {
+      await probe.dispose();
+    }
+    if (!mounted) return;
+    if (len <= 0) {
+      show('Is file ki awaaz nahi khuli');
+      return;
+    }
+    remember();
+    setState(() => fx = {
+          ...fx,
+          'audios': [
+            ...items('audios'),
+            {'path': path, 'name': name, 'at': start, 'len': len, 'full': len, 'in': 0, 'vol': 1.0, 'fin': 0.0, 'fout': 0.0}
+          ]
+        });
+  }
+
+  Future<void> addGalleryAudio() async {
+    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (file != null && mounted) await addAudio(file.path, 'Video ki awaaz');
+  }
+
+  Future<void> addVideoLayer() async {
+    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (file == null || !mounted) return;
+    final probe = VideoPlayerController.file(File(file.path));
+    var len = 0;
+    try {
+      await probe.initialize();
+      len = probe.value.duration.inMilliseconds;
+    } catch (_) {
+    } finally {
+      await probe.dispose();
+    }
+    if (!mounted) return;
+    if (len <= 0) {
+      show('Ye video nahi khuli');
+      return;
+    }
+    remember();
+    const corners = ['tl', 'bl'];
+    final list = items('videos');
+    setState(() => fx = {
+          ...fx,
+          'videos': [
+            ...list,
+            {'path': file.path, 'corner': corners[list.length % 2], 'at': playheadMs(), 'len': len, 'full': len, 'in': 0, 'vol': 1.0, 'fin': 0.0, 'fout': 0.0}
+          ]
+        });
+  }
+
+  /// Audio ya video layer ki awaaz aur fade.
+  Future<void> editSound(String key, int i) async {
+    final l = items(key)[i];
+    var vol = (l['vol'] as num? ?? 1).toDouble();
+    var fin = (l['fin'] as num? ?? 0).toDouble();
+    var fout = (l['fout'] as num? ?? 0).toDouble();
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => StatefulBuilder(
+            builder: (context, update) => AlertDialog(
+                  title: const Text('Layer ki awaaz'),
+                  content: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Text('Volume ${(vol * 100).round()}%'),
+                    Slider(value: vol, onChanged: (v) => update(() => vol = v)),
+                    Text('Fade in ${fin.toStringAsFixed(1)}s'),
+                    Slider(value: fin, max: 5, onChanged: (v) => update(() => fin = v)),
+                    Text('Fade out ${fout.toStringAsFixed(1)}s'),
+                    Slider(value: fout, max: 5, onChanged: (v) => update(() => fout = v)),
+                    const Text('Trim: timeline par patti ke kinare kheenchein'),
+                  ]),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('OK')),
+                  ],
+                )));
+    if (ok != true || !mounted) return;
+    remember();
+    final list = items(key);
+    list[i] = {...list[i], 'vol': vol, 'fin': fin, 'fout': fout};
+    setState(() => fx = {...fx, key: list});
+  }
+
+  void addSticker(String emoji) {
+    remember();
+    setState(() => setLayers([
+          ...layers,
+          {'text': emoji, 'sticker': true, 'color': 0xFFFFFFFF, 'size': 96.0, 'x': 0.0, 'y': 0.0, 'from': 0.0, 'to': 1.0}
+        ]));
+  }
+
+  void removeItem(String key, int i) {
+    remember();
+    setState(() => fx = {...fx, key: items(key)..removeAt(i)});
+  }
+
+  /// Jori hui clip ka preview (scrub karte waqt).
+  VideoPlayerController? peek;
+  String? peekPath;
+  int? peekIndex;
+  (int, int)? peekWant;
+  bool peekLoading = false;
+
+  Future<void> scrub(double? past) async {
+    if (past == null || joins.isEmpty) {
+      peekWant = null;
+      if (peekIndex != null) setState(() => peekIndex = null);
+      return;
+    }
+    var left = past;
+    for (var i = 0; i < joins.length; i++) {
+      final c = joins[i];
+      final start = c['start'] as int;
+      final end = c['end'] as int == 0 ? c['len'] as int? ?? 0 : c['end'] as int;
+      final still = c['freeze'] as int? ?? 0;
+      final length = still > 0 ? still : (end > start ? end - start : 3000);
+      if (left <= length || i == joins.length - 1) {
+        peekWant = (i, start + (still > 0 ? 0 : min(left.round(), length)));
+        break;
+      }
+      left -= length;
+    }
+    if (peekLoading) return; // chalta hua loop nayi jagah khud utha lega
+    peekLoading = true;
+    try {
+      while (mounted && peekWant != null) {
+        final want = peekWant!;
+        if (want.$1 >= joins.length) break;
+        final path = joins[want.$1]['path'] as String;
+        if (path != peekPath) {
+          final old = peek;
+          setState(() {
+            peek = null;
+            peekPath = null;
+            peekIndex = null;
+          });
+          await old?.dispose();
+          final next = VideoPlayerController.file(File(path),
+              videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
+          try {
+            await next.initialize();
+            await next.setVolume(0);
+          } catch (_) {
+            await next.dispose();
+            break;
+          }
+          if (!mounted) {
+            await next.dispose();
+            break;
+          }
+          peek = next;
+          peekPath = path;
+        }
+        await peek!.seekTo(Duration(milliseconds: want.$2));
+        if (!mounted || peekWant == null) break;
+        setState(() => peekIndex = want.$1);
+        if (peekWant == want) break;
+      }
+    } finally {
+      peekLoading = false;
+    }
+  }
+
+  Widget mainPreview(VideoPlayerController p) {
+    final i = peekIndex, other = peek;
+    if (i == null || other == null || i >= joins.length) {
+      return frame(p, count: joins.length + 1);
+    }
+    final c = joins[i];
+    final end = c['end'] as int == 0 ? other.value.duration.inMilliseconds : c['end'] as int;
+    return KeyedSubtree(
+        key: ValueKey(peekPath),
+        child: frame(other,
+            index: i + 1,
+            count: joins.length + 1,
+            clip: RangeValues((c['start'] as int).toDouble(), max(end, c['start'] as int).toDouble())));
+  }
+
+  Future<void> showKeyframes() async {
+    await player!.pause();
+    if (!mounted) return;
+    // (naam, properties, kis list mein, number)
+    final targets = [
+      ('Video', videoProps, 'fx', 0),
+      if (overlayText.isNotEmpty) (overlayText, layerProps, 'first', 0),
+      for (final (i, l) in layers.indexed) (l['text'] as String, layerProps, 'texts', i),
+      for (final (i, a) in items('audios').indexed) ('♪ ${a['name']}', audioProps, 'audios', i),
+      for (var i = 0; i < items('videos').length; i++) ('Video layer ${i + 1}', clipProps, 'videos', i),
+    ];
+    await showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        barrierColor: Colors.transparent,
+        builder: (_) => KeyframeSheet(
+            player: player!,
+            range: range,
+            names: [for (final t in targets) t.$1],
+            props: [for (final t in targets) t.$2],
+            onStart: remember,
+            base: (n, prop, fallback) {
+              final (_, _, key, i) = targets[n];
+              if (key == 'first' && prop == 'x') return (fx['textX'] as num).toDouble();
+              if (key == 'first' && prop == 'y') return textPos;
+              if (key == 'texts' && (prop == 'x' || prop == 'y')) {
+                return (layers[i][prop] as num).toDouble();
+              }
+              if (key == 'videos' && prop == 'x') return items(key)[i]['corner'] == 'tl' || items(key)[i]['corner'] == 'bl' ? -0.6 : 0.6;
+              if (key == 'videos' && prop == 'y') return (items(key)[i]['corner'] as String).startsWith('t') ? 0.6 : -0.6;
+              return fallback;
+            },
+            read: (n) {
+              final (_, _, key, i) = targets[n];
+              if (key == 'fx') return fx['keys'] as Map?;
+              if (key == 'first') return fx['textKeys'] as Map?;
+              return items(key)[i]['keys'] as Map?;
+            },
+            write: (n, keys) {
+              final (_, _, key, i) = targets[n];
+              if (key == 'fx' || key == 'first') {
+                setState(() => fx = {...fx, key == 'fx' ? 'keys' : 'textKeys': keys});
+              } else {
+                final list = items(key);
+                list[i] = {...list[i], 'keys': keys};
+                setState(() => fx = {...fx, key: list});
+              }
+            }));
+  }
+
+  List<Map<String, dynamic>> timedItems(String key) =>
+      [for (final l in items(key)) {...l, 'keys': outKeys(l['keys'] as Map?)}];
+
+  /// Keyframes ka waqt export wali video ke hisaab se.
+  Map<String, dynamic> outKeys(Map? keys) => {
+        for (final e in (keys ?? {}).entries)
+          e.key as String: [
+            for (final k in e.value as List)
+              [(((k as List)[0] as num) - range.start) / (fx['speed'] as num), k[1]]
+          ]
+      };
+
+  /// Captions timeline par: main video aur usi video ke kaate hue hisson par.
+  List<Map<String, dynamic>> captionBars() {
+    final all = captions;
+    final result = <Map<String, dynamic>>[];
+    var offset = 0.0;
+    void add(num from, num to) {
+      for (final c in all) {
+        final s = max((c['s'] as num).toDouble(), from.toDouble());
+        final e = min((c['e'] as num).toDouble(), to.toDouble());
+        if (e > s) {
+          result.add({'from': offset + s - from, 'to': offset + e - from, 't': c['t']});
+        }
+      }
+    }
+
+    add(range.start, range.end);
+    offset = range.end - range.start;
+    for (final c in joins) {
+      final start = c['start'] as int;
+      final end = c['end'] as int == 0 ? c['len'] as int? ?? 0 : c['end'] as int;
+      final still = c['freeze'] as int? ?? 0;
+      if (still == 0 && c['path'] == source) add(start, end);
+      offset += still > 0 ? still : (end > start ? end - start : 3000);
+    }
+    return result;
+  }
+
+  List<num> keyMarks() {
+    final maps = [
+      fx['keys'],
+      fx['textKeys'],
+      for (final key in ['texts', 'audios', 'videos'])
+        for (final l in items(key)) l['keys'],
+    ];
+    final times = <int>{
+      for (final keys in maps.whereType<Map>())
+        for (final list in keys.values)
+          for (final k in list as List) (((k as List)[0] as num) - range.start).round()
+    };
+    return [for (final ms in times) if (ms >= 0) ms];
+  }
+
+  List<Map<String, dynamic>> extraTracks() {
+    final total = outputMs;
+    Map<String, dynamic> track(String key, int i, String label, Map l) {
+      final at = l['at'] as num? ?? 0, len = l['len'] as num? ?? total;
+      return {
+        'key': key, 'i': i, 'label': label,
+        'from': (at / total).clamp(0.0, 1.0),
+        'to': ((at + len) / total).clamp(0.0, 1.0),
+      };
+    }
+
+    return [
+      for (final (i, a) in items('audios').indexed) track('audios', i, '♪ ${a['name']}', a),
+      for (final (i, l) in items('videos').indexed) track('videos', i, 'Video layer ${i + 1}', l),
+    ];
+  }
+
+  /// Beech se khiskayein to waqt badalta hai, kinare se trim hota hai.
+  void moveTrack(Map<String, dynamic> track, RangeValues next) {
+    final key = track['key'] as String;
+    final i = track['i'] as int;
+    final list = items(key);
+    final from = (track['from'] as num).toDouble(), to = (track['to'] as num).toDouble();
+    final total = outputMs;
+    var at = (list[i]['at'] as num? ?? 0).toDouble();
+    var len = (list[i]['len'] as num? ?? total).toDouble();
+    var start = (list[i]['in'] as num? ?? 0).toDouble();
+    final full = (list[i]['full'] as num? ?? len).toDouble();
+    final a = (next.start - from) * total, b = (next.end - to) * total;
+    final left = next.start != from, right = next.end != to;
+    if (left && right) {
+      at = (at + a).clamp(0.0, max(0.0, total - 100));
+    } else if (left) {
+      final d = a.clamp(-min(start, at), max(0.0, len - 200));
+      at += d;
+      start += d;
+      len -= d;
+    } else if (right) {
+      len = (len + b).clamp(min(200.0, full - start), full - start);
+    }
+    list[i] = {...list[i], 'at': at.round(), 'len': len.round(), 'in': start.round()};
+    setState(() => fx = {...fx, key: list});
+  }
+
+  Future<List<Map<String, dynamic>>> keepItems(String key) async => [
+        for (final l in items(key)) {...l, 'path': await keep(l['path'] as String)}
+      ];
 
   void syncMusic() {
     final video = player;
@@ -227,6 +609,7 @@ class _EditorState extends State<Editor> {
     voiceTrack.sync(voice == '' || recording ? null : voice, playing, at, 1, false);
     final effect = fx['sfx'] as String;
     effectTrack.sync(effect == '' ? null : effect, playing, at ~/ (fx['speed'] as num), 1, false);
+    playLayers(at ~/ (fx['speed'] as num), playing);
   }
 
   /// Temp files mit sakti hain, is liye app ke folder mein copy rakhein.
@@ -256,6 +639,7 @@ class _EditorState extends State<Editor> {
       ]);
       range = RangeValues(range.start, at);
       textSpan = const RangeValues(0, 1);
+      resetTexts();
     });
   }
 
@@ -282,21 +666,11 @@ class _EditorState extends State<Editor> {
       });
       return;
     }
-    final speed = (fx['speed'] as num).toDouble();
-    final total = ((range.end - range.start) / speed).floor();
-    var at = ((player!.value.position.inMilliseconds - range.start) / speed).round();
-    if (at < 0 || at >= total) at = 0;
-    final items = [...(fx['sfxList'] as List? ?? []), [name, at]];
+    final at = playheadMs();
     final dir = await getTemporaryDirectory();
     final path = '${dir.path}/sfx_${DateTime.now().millisecondsSinceEpoch}.wav';
-    await writeSfx(path, items, total);
-    if (!mounted) return;
-    remember();
-    setState(() {
-      fx['sfx'] = path;
-      fx['sfxList'] = items;
-    });
-    show('Effect ${items.length} lag gaya, ${(at / 1000).toStringAsFixed(1)}s par');
+    await writeSfx(path, [[name, 0]], 1500);
+    if (mounted) await addAudio(path, name, at);
   }
 
   Future<void> autoCut() async {
@@ -326,6 +700,7 @@ class _EditorState extends State<Editor> {
             {'path': source, 'start': p[0] as int, 'end': p[1] as int, 'len': player!.value.duration.inMilliseconds}
         ]);
         textSpan = const RangeValues(0, 1);
+      resetTexts();
       });
       show('${((to - from - kept) / 1000).toStringAsFixed(1)}s khamoshi kaat di. Undo se wapas la sakte hain');
     } on PlatformException {
@@ -398,6 +773,7 @@ class _EditorState extends State<Editor> {
       ]);
       range = RangeValues(range.start, range.start + part);
       textSpan = const RangeValues(0, 1);
+      resetTexts();
     });
   }
 
@@ -451,6 +827,7 @@ class _EditorState extends State<Editor> {
               voiceTrack.sync(voice == '' ? null : voice, playing, at, 1, false);
               final effect = fx['sfx'] as String;
               effectTrack.sync(effect == '' ? null : effect, playing, at, 1, false);
+              playLayers(at, playing);
             },
             frame: (p, i, count, clip) => frame(p, index: i, count: count, clip: clip),
             clips: [
@@ -499,11 +876,135 @@ class _EditorState extends State<Editor> {
     return ratio > 1 ? [long, side] : [side, long];
   }
 
-  Future<void> editText() async {
-    var value = overlayText;
-    var color = textColor;
-    var size = textSize;
-    var pos = textPos;
+  /// Text 2, 3... har layer apna text, rang, size, jagah aur waqt rakhti hai.
+  List<Map<String, dynamic>> get layers => [
+        for (final l in (fx['texts'] as List? ?? [])) Map<String, dynamic>.from(l as Map)
+      ];
+
+  /// Nayi list banti hai taake Undo purani list wapas la sake.
+  void setLayers(List<Map<String, dynamic>> next) => fx = {...fx, 'texts': next};
+
+  void changeLayer(int i, Map<String, dynamic> values) {
+    final next = layers;
+    next[i] = {...next[i], ...values};
+    setState(() => setLayers(next));
+  }
+
+  void resetTexts() =>
+      setLayers([for (final l in layers) {...l, 'from': 0.0, 'to': 1.0}]);
+
+  void removeLayer(int i) {
+    remember();
+    setState(() => setLayers(layers..removeAt(i)));
+  }
+
+  List<Map<String, dynamic>> get captions => [
+        for (final c in (fx['captions'] as List? ?? [])) Map<String, dynamic>.from(c as Map)
+      ];
+
+  Future<void> autoCaptions() async {
+    final language = await showDialog<String>(
+        context: context,
+        builder: (dialog) => SimpleDialog(title: const Text('Video ki zaban'), children: [
+              for (final l in const {'Urdu': 'ur', 'Hindi': 'hi', 'English': 'en', 'Khud pehchanein': 'auto'}.entries)
+                SimpleDialogOption(
+                    onPressed: () => Navigator.pop(dialog, l.value), child: Text(l.key)),
+            ]));
+    if (language == null || !mounted) return;
+    final path = source!;
+    player!.pause();
+    setState(() => busy = true);
+    show('Captions ban rahe hain, thora intezar karein');
+    try {
+      videoId ??= await Api.upload(path);
+      final found = await Api.captions(videoId!, language);
+      if (!mounted || source != path) return;
+      if (found.isEmpty) {
+        show('Koi bol sunai nahi diya');
+      } else {
+        remember();
+        setState(() => fx = {...fx, 'captions': found});
+        show('${found.length} captions ban gaye');
+      }
+    } catch (e) {
+      if (mounted) show('Captions nahi bane: ${friendly(e)}');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> editCaptions() async {
+    final next = captions;
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+              title: const Text('Captions (khali chhorein to hat jayega)'),
+              scrollable: true,
+              content: Column(children: [
+                for (final c in next)
+                  TextFormField(
+                      initialValue: c['t'] as String,
+                      decoration: InputDecoration(labelText: time((c['s'] as num).toDouble())),
+                      onChanged: (v) => c['t'] = v),
+              ]),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+                TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('OK')),
+              ],
+            ));
+    if (ok != true || !mounted) return;
+    remember();
+    setState(() => fx = {
+          ...fx,
+          'captions': [for (final c in next) if ((c['t'] as String).trim().isNotEmpty) c]
+        });
+  }
+
+  /// Captions video ke asal waqt par hain; yahan export wali video ka waqt banta hai.
+  List<Map<String, dynamic>> captionTimes() {
+    final speed = (fx['speed'] as num).toDouble();
+    final all = captions;
+    final result = <Map<String, dynamic>>[];
+    var offset = 0.0;
+    void add(num from, num to, double rate, bool mine) {
+      if (mine) {
+        for (final c in all) {
+          final s = max((c['s'] as num).toDouble(), from.toDouble());
+          final e = min((c['e'] as num).toDouble(), to.toDouble());
+          if (e > s) {
+            result.add({
+              's': (offset + (s - from) / rate).round(),
+              'e': (offset + (e - from) / rate).round(),
+              't': c['t'],
+              'w': [for (final w in wordStarts(c)) max(0, (offset + (w - from) / rate).round())]
+            });
+          }
+        }
+      }
+      offset += (to - from) / rate;
+    }
+
+    add(range.start, range.end, speed, true);
+    for (final c in joins) {
+      final still = c['freeze'] as int? ?? 0;
+      if (still > 0) {
+        offset += still;
+        continue;
+      }
+      final end = c['end'] as int;
+      add(c['start'] as int, end > 0 ? end : c['len'] as int? ?? 0,
+          speed * (c['rate'] as num? ?? 1), c['path'] == source);
+    }
+    return result;
+  }
+
+  /// layer: null = pehla text, -1 = naya, warna us number wali layer.
+  Future<void> editText([int? layer]) async {
+    final old = layer != null && layer >= 0 ? layers[layer] : null;
+    var value = layer == null ? overlayText : old?['text'] as String? ?? '';
+    var color = layer == null ? textColor : old?['color'] as int? ?? 0xFFFFFFFF;
+    var size = layer == null ? textSize : (old?['size'] as num? ?? 48).toDouble();
+    var pos = layer == null ? textPos : (old?['y'] as num? ?? 0.0).toDouble();
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -538,6 +1039,23 @@ class _EditorState extends State<Editor> {
         ),
       ),
     );
+    if (ok == true && mounted && layer != null) {
+      if (value.trim().isEmpty) {
+        if (layer >= 0) removeLayer(layer);
+        return;
+      }
+      remember();
+      final item = <String, dynamic>{'x': 0.0, 'from': 0.0, 'to': 1.0, ...?old,
+          'text': value.trim(), 'color': color, 'size': size, 'y': pos};
+      final next = layers;
+      if (layer < 0) {
+        next.add(item);
+      } else {
+        next[layer] = item;
+      }
+      setState(() => setLayers(next));
+      return;
+    }
     if (ok == true && mounted) {
       remember();
       setState(() {
@@ -591,6 +1109,8 @@ class _EditorState extends State<Editor> {
         'logo_path': logo == null ? null : await keep(logo!),
         'fx': {
           ...fx,
+          'audios': await keepItems('audios'),
+          'videos': await keepItems('videos'),
           'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String),
           'sfx': fx['sfx'] == '' ? '' : await keep(fx['sfx'] as String),
           'pip': fx['pip'] == '' ? '' : await keep(fx['pip'] as String),
@@ -684,6 +1204,9 @@ class _EditorState extends State<Editor> {
         final span = data['text_span'] as List? ?? [0, 1];
         textSpan = RangeValues((span[0] as num).toDouble(), (span[1] as num).toDouble());
         fx = {...defaultFx(), ...?(data['fx'] as Map?)?.cast<String, dynamic>()};
+        for (final key in ['audios', 'videos']) {
+          fx[key] = items(key).where((l) => File(l['path'] as String).existsSync()).toList();
+        }
         // purane projects mein transition true/false tha
         if (fx['transition'] is bool) {
           fx['transition'] = fx['transition'] == true ? 'black' : 'none';
@@ -771,6 +1294,8 @@ class _EditorState extends State<Editor> {
         'logo_path': logo == null ? null : await keep(logo!),
         'fx': {
           ...fx,
+          'audios': await keepItems('audios'),
+          'videos': await keepItems('videos'),
           'voice': fx['voice'] == '' ? '' : await keep(fx['voice'] as String),
           'sfx': fx['sfx'] == '' ? '' : await keep(fx['sfx'] as String),
           'pip': fx['pip'] == '' ? '' : await keep(fx['pip'] as String),
@@ -815,6 +1340,7 @@ class _EditorState extends State<Editor> {
         next.pause();
       }
     });
+    await scrub(null);
     await player?.dispose();
     setState(() {
       player = next;
@@ -829,6 +1355,7 @@ class _EditorState extends State<Editor> {
       joins = [];
       logo = null;
       textSpan = const RangeValues(0, 1);
+      resetTexts();
       undos.clear();
       redos.clear();
       videoId = null;
@@ -860,6 +1387,13 @@ class _EditorState extends State<Editor> {
         'videoVolume': videoVolume,
         'musicVolume': musicVolume,
         ...fx,
+        'captionTimes': captionTimes(),
+        'audios': [...timedItems('audios'), ...timedItems('videos')],
+        'videos': timedItems('videos'),
+        'textKeys': outKeys(fx['textKeys'] as Map?),
+        'videoKeys': outKeys(fx['keys'] as Map?),
+        'texts': [for (final l in layers) {...l, 'keys': outKeys(l['keys'] as Map?)}],
+        'totalMs': outputMs.round(),
         'frameW': (outputSize()[0] > 0 ? outputSize()[0] : (fx['rotate'] % 180 == 0 ? player!.value.size.width : player!.value.size.height)).round(),
         'frameH': (outputSize()[1] > 0 ? outputSize()[1] : (fx['rotate'] % 180 == 0 ? player!.value.size.height : player!.value.size.width)).round(),
         'joins': joins,
@@ -895,6 +1429,7 @@ class _EditorState extends State<Editor> {
 
   /// Play / pause. Ruki hui jagah se aage chalti hai.
   void play() {
+    scrub(null);
     final p = player!;
     if (p.value.isPlaying) {
       p.pause();
@@ -952,6 +1487,10 @@ class _EditorState extends State<Editor> {
     tune.dispose();
     voiceTrack.dispose();
     effectTrack.dispose();
+    peek?.dispose();
+    for (final a in layerAudio) {
+      a.dispose();
+    }
     super.dispose();
   }
 
@@ -978,7 +1517,10 @@ class _EditorState extends State<Editor> {
                         crop: (fx['crop'] as num).toDouble(),
                         cropAt: Alignment((fx['cropX'] as num).toDouble(), -(fx['cropY'] as num).toDouble()),
                         fx: fx,
+                        showCaptions: index == 0 || joins[index - 1]['path'] == source,
+                        outMs: outputMs,
                         onDragStart: remember,
+                        onLayer: (i, x, y) => changeLayer(i, {'x': x, 'y': y}),
                         onDrag: (isText, x, y) => setState(() {
                               if (isText) {
                                 fx['textX'] = x;
@@ -1022,45 +1564,23 @@ TextButton.icon(
 TextButton(
                       onPressed: busy ? null : addClip,
                       child: Text('Clip jorein (${joins.length})')),
+                TextButton.icon(
+                    onPressed: busy ? null : showKeyframes,
+                    icon: const Icon(Icons.diamond_outlined),
+                    label: const Text('Keyframes')),
+                TextButton(
+                    onPressed: busy || items('videos').length >= 2 ? null : addVideoLayer,
+                    child: const Text('Video layer')),
+                for (final (i, _) in items('videos').indexed)
+                  InputChip(
+                      label: Text('Video layer ${i + 1}'),
+                      onPressed: busy ? null : () => editSound('videos', i),
+                      onDeleted: busy ? null : () => removeItem('videos', i)),
 ]),
             if (joins.isNotEmpty) TextButton.icon(
                       onPressed: busy ? null : fullPreview,
                       icon: const Icon(Icons.playlist_play),
                       label: const Text('Poora preview')),
-            if (joins.isNotEmpty)
-              const Text('Clip par tap: aage-peeche. Der tak dabayein: hatayein', textAlign: TextAlign.center),
-            Timeline(
-                    thumbs: thumbs,
-                    onMoveClip: moveClip,
-                    clips: joins.length,
-                    text: overlayText,
-                    music: musicPath == null ? null : musicTitle,
-                    span: textSpan,
-                    onStart: remember,
-                    onSpan: (v) => setState(() => textSpan = v),
-                    onRemoveClip: (i) {
-                      if (busy) return;
-                      remember();
-                      setState(() => joins.removeAt(i));
-                    }),
-                ClipStrip(
-                    main: range,
-                    mainLength: p.value.duration.inMilliseconds,
-                    clips: joins,
-                    onStart: remember,
-                    onMain: (v) {
-                      if (!busy) setState(() => range = v);
-                    },
-                    onClip: (i, start, end) {
-                      if (!busy) {
-                        setState(() => joins[i] = {...joins[i], 'start': start, 'end': end});
-                      }
-                    },
-                    onReorder: (from, to) {
-                      if (busy || from == to) return;
-                      remember();
-                      setState(() => joins.insert(to, joins.removeAt(from)));
-                    }),
           ],
         1 => [
             const Text('Text ya sticker khiskane ke liye der tak dabayein', textAlign: TextAlign.center),
@@ -1069,6 +1589,46 @@ TextButton.icon(
                       onPressed: busy ? null : editText,
                       icon: const Icon(Icons.title),
                       label: Text(overlayText.isEmpty ? 'Text' : 'Text badlein')),
+                TextButton.icon(
+                    onPressed: busy || layers.length >= 10 ? null : () => editText(-1),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Aur text')),
+                PopupMenuButton<String>(
+                    enabled: !busy && layers.length < 10,
+                    onSelected: addSticker,
+                    itemBuilder: (_) => [
+                          for (final e in stickerEmojis)
+                            PopupMenuItem(value: e, child: Text(e))
+                        ],
+                    child: const Padding(padding: EdgeInsets.all(12), child: Text('Sticker layer'))),
+                TextButton.icon(
+                    onPressed: busy ? null : autoCaptions,
+                    icon: const Icon(Icons.closed_caption),
+                    label: const Text('Auto captions')),
+                if (captions.isNotEmpty) ...[
+                  for (final style in captionStyles.entries)
+                    ChoiceChip(
+                        label: Text(style.value),
+                        selected: fx['captionStyle'] == style.key,
+                        onSelected: busy ? null : (_) {
+                          remember();
+                          setState(() => fx = {...fx, 'captionStyle': style.key});
+                        }),
+                  TextButton(
+                      onPressed: busy ? null : editCaptions,
+                      child: Text('Captions badlein (${captions.length})')),
+                  TextButton(
+                      onPressed: busy ? null : () {
+                        remember();
+                        setState(() => fx = {...fx, 'captions': <dynamic>[]});
+                      },
+                      child: const Text('Captions hatayein')),
+                ],
+                for (var i = 0; i < layers.length; i++)
+                  InputChip(
+                      label: Text(layers[i]['text'] as String, overflow: TextOverflow.ellipsis),
+                      onPressed: busy || layers[i]['sticker'] == true ? () {} : () => editText(i),
+                      onDeleted: busy ? null : () => removeLayer(i)),
 TextButton(
                       onPressed: busy ? null : addLogo,
                       child: Text(logo == null ? 'Logo' : 'Logo badlein')),
@@ -1081,6 +1641,29 @@ TextButton(
                 ]),
           ],
         2 => [
+            Wrap(alignment: WrapAlignment.center, children: [
+              if (musicPath != null)
+                TextButton(
+                    onPressed: busy ? null : () async {
+                      final path = musicPath!;
+                      await addAudio(path, musicTitle ?? 'Music');
+                      if (mounted) setState(() {
+                        musicPath = null;
+                        musicId = null;
+                        musicTitle = null;
+                      });
+                    },
+                    child: const Text('Music ko layer banayein')),
+              TextButton.icon(
+                  onPressed: busy ? null : addGalleryAudio,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Video se audio layer')),
+              for (final (i, a) in items('audios').indexed)
+                InputChip(
+                    label: Text('♪ ${a['name']}'),
+                    onPressed: busy ? null : () => editSound('audios', i),
+                    onDeleted: busy ? null : () => removeItem('audios', i)),
+            ]),
             Wrap(alignment: WrapAlignment.center, children: [
 TextButton.icon(
                       onPressed: busy ? null : chooseMusic,
@@ -1185,7 +1768,7 @@ TextButton(
                   TextButton(onPressed: busy ? null : openDraft, child: const Text('Pichla draft kholein')),
               ]))
             : Column(children: [
-                Expanded(child: Center(child: frame(p, count: joins.length + 1))),
+                Expanded(child: Center(child: mainPreview(p))),
                 Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                   IconButton(
                       tooltip: 'Undo',
@@ -1205,18 +1788,42 @@ TextButton(
                       onPressed: busy || redos.isEmpty ? null : () => step(redos, undos),
                       icon: const Icon(Icons.redo)),
                 ]),
-                RangeSlider(
-                  values: range,
-                  max: p.value.duration.inMilliseconds.toDouble(),
-                  onChangeStart: (_) => remember(),
-                  onChanged: busy
-                      ? null
-                      : (v) {
-                          if (v.end - v.start < 500) return;
-                          p.pause();
-                          p.seekTo(Duration(milliseconds: (v.start != range.start ? v.start : v.end).round()));
-                          setState(() => range = v);
-                        },
+                Timeline(
+                  key: ValueKey(source),
+                  player: p,
+                  range: range,
+                  clips: joins,
+                  thumbs: thumbs,
+                  text: overlayText,
+                  span: textSpan,
+                  music: musicPath == null ? null : musicTitle,
+                  busy: busy,
+                  onStart: remember,
+                  onRange: (v) {
+                    if (busy) return;
+                    p.seekTo(Duration(milliseconds: (v.start != range.start ? v.start : v.end).round()));
+                    setState(() => range = v);
+                  },
+                  onClip: (i, start, end) {
+                    if (!busy) setState(() => joins[i] = {...joins[i], 'start': start, 'end': end});
+                  },
+                  onSpan: (v) => setState(() => textSpan = v),
+                  layers: layers,
+                  onLayerSpan: (i, v) => changeLayer(i, {'from': v.start, 'to': v.end}),
+                  tracks: extraTracks(),
+                  onTrack: moveTrack,
+                  onScrub: scrub,
+                  captionBars: captionBars(),
+                  marks: keyMarks(),
+                  onCaption: editCaptions,
+                  onRemove: (i) {
+                    remember();
+                    setState(() => joins.removeAt(i));
+                  },
+                  onReorder: (from, to) {
+                    remember();
+                    setState(() => joins.insert(to, joins.removeAt(from)));
+                  },
                 ),
                 Text('${time(range.start)} se ${time(range.end)}'),
                 ValueListenableBuilder<int?>(
@@ -1232,7 +1839,7 @@ TextButton(
                                 child: const Text('Cancel')),
                           ])),
                 SizedBox(
-                    height: 190,
+                    height: 120,
                     child: ListView(key: ValueKey(tab), children: tools(p))),
               ]),
       ),

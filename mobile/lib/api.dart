@@ -68,6 +68,12 @@ class Api {
     await prefs.setString('token', token!);
   }
 
+  static Future<List<dynamic>> captions(int videoId, String language) async {
+    final r = await http.post(Uri.parse('$base/api/videos/$videoId/captions/'),
+        headers: _auth, body: {'language': language}).timeout(const Duration(minutes: 10));
+    return (await _read(r))['captions'] as List<dynamic>;
+  }
+
   static Future<List<dynamic>> projects() async => await _read(await http
       .get(Uri.parse('$base/api/projects/'), headers: _auth)
       .timeout(const Duration(seconds: 20))) as List<dynamic>;

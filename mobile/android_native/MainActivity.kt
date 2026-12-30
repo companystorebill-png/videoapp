@@ -94,7 +94,7 @@ class MainActivity : FlutterActivity() {
         } finally {
             reader.release()
         }
-        val image = File(cacheDir, "freeze_$atMs.jpg")
+        val image = File(cacheDir, "freeze_${path.hashCode()}_$atMs.jpg")
         image.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         val item = MediaItem.Builder().setUri(Uri.fromFile(image)).setImageDurationMs(forMs).build()
         return EditedMediaItem.Builder(item)
@@ -171,6 +171,45 @@ class MainActivity : FlutterActivity() {
             else parts.add(mutableListOf(start, end))
         }
         return parts
+    }
+
+    private fun keyed(keys: Map<String, Any>, timeUs: Long, x: Float, y: Float): StaticOverlaySettings {
+        val t = timeUs / 1000.0
+        val scale = keyValue(keys, "scale", t, 1f)
+        return StaticOverlaySettings.Builder()
+            .setBackgroundFrameAnchor(
+                keyValue(keys, "x", t, x).coerceIn(-1f, 1f), keyValue(keys, "y", t, y).coerceIn(-1f, 1f))
+            .setScale(scale, scale)
+            .setRotationDegrees(-keyValue(keys, "turn", t, 0f))
+            .setAlphaScale(keyValue(keys, "alpha", t, 1f))
+            .build()
+    }
+
+    private fun keyValue(keys: Map<String, Any>, prop: String, t: Double, fallback: Float): Float {
+        val list = (keys[prop] as? List<*>)?.map { item ->
+            val pair = item as List<*>
+            Pair((pair[0] as Number).toDouble(), (pair[1] as Number).toFloat())
+        }.orEmpty()
+        if (list.isEmpty()) return fallback
+        if (t <= list.first().first) return list.first().second
+        for (i in 1 until list.size) {
+            val (a, from) = list[i - 1]
+            val (b, to) = list[i]
+            if (t <= b) return if (b == a) to else from + (to - from) * ((t - a) / (b - a)).toFloat()
+        }
+        return list.last().second
+    }
+
+    private fun hasSound(path: String): Boolean {
+        val reader = MediaMetadataRetriever()
+        return try {
+            reader.setDataSource(path)
+            reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null
+        } catch (_: Exception) {
+            false
+        } finally {
+            reader.release()
+        }
     }
 
     private fun lengthMs(path: String): Long {
@@ -323,16 +362,36 @@ class MainActivity : FlutterActivity() {
                 if (contrast != 0f) videoEffects.add(Contrast(contrast))
                 val saturation = call.argument<Number>("saturation")!!.toFloat()
                 if (saturation != 0f) videoEffects.add(HslAdjustment.Builder().adjustSaturation(saturation).build())
+                val filterKeys = call.argument<Map<String, Any>>("videoKeys").orEmpty()
                 val colors = when (call.argument<String>("effect")) {
                     "sepia" -> floatArrayOf(.393f, .349f, .272f, 0f, .769f, .686f, .534f, 0f, .189f, .168f, .131f, 0f, 0f, 0f, 0f, 1f)
                     "invert" -> floatArrayOf(-1f, 0f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 1f, 1f, 1f)
                     "warm" -> floatArrayOf(1.15f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, .85f, 0f, 0f, 0f, 0f, 1f)
                     "cool" -> floatArrayOf(.85f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1.15f, 0f, 0f, 0f, 0f, 1f)
+                    "vintage" -> floatArrayOf(0.9f, 0.1f, 0.05f, 0.0f, 0.2f, 0.85f, 0.1f, 0.0f, 0.0f, 0.05f, 0.75f, 0.0f, 0.06f, 0.03f, 0.0f, 1.0f)
+                    "vivid" -> floatArrayOf(1.3f, -0.1f, -0.1f, 0.0f, -0.2f, 1.2f, -0.2f, 0.0f, -0.1f, -0.1f, 1.3f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f)
+                    "noir" -> floatArrayOf(0.32f, 0.32f, 0.32f, 0.0f, 1.07f, 1.07f, 1.07f, 0.0f, 0.11f, 0.11f, 0.11f, 0.0f, -0.25f, -0.25f, -0.25f, 1.0f)
+                    "pink" -> floatArrayOf(1.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.95f, 0.0f, 0.0f, 0.0f, 0.0f, 1.05f, 0.0f, 0.06f, 0.0f, 0.04f, 1.0f)
+                    "cinema" -> floatArrayOf(1.15f, 0.0f, 0.0f, 0.0f, 0.0f, 1.02f, 0.0f, 0.0f, 0.0f, 0.0f, 0.85f, 0.0f, 0.02f, 0.0f, 0.08f, 1.0f)
+                    "soft" -> floatArrayOf(0.85f, 0.0f, 0.0f, 0.0f, 0.0f, 0.85f, 0.0f, 0.0f, 0.0f, 0.0f, 0.85f, 0.0f, 0.1f, 0.1f, 0.1f, 1.0f)
+                    "forest" -> floatArrayOf(0.9f, 0.0f, 0.0f, 0.0f, 0.0f, 1.15f, 0.0f, 0.0f, 0.0f, 0.0f, 0.9f, 0.0f, 0.0f, 0.02f, 0.0f, 1.0f)
+                    "night" -> floatArrayOf(0.7f, 0.0f, 0.0f, 0.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0.0f, 1.1f, 0.0f, 0.0f, 0.0f, 0.04f, 1.0f)
                     else -> null
                 }
                 if (colors != null) {
                     videoEffects.add(object : RgbMatrix {
-                        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean) = colors
+                        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+                            val s = keyValue(filterKeys, "strength", presentationTimeUs / 1000.0, 1f)
+                            return FloatArray(16) { (if (it % 5 == 0) 1f else 0f) * (1f - s) + colors[it] * s }
+                        }
+                    })
+                }
+                if ((filterKeys["bright"] as? List<*>)?.isNotEmpty() == true) {
+                    videoEffects.add(object : RgbMatrix {
+                        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+                            val b = keyValue(filterKeys, "bright", presentationTimeUs / 1000.0, 0f)
+                            return floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, b, b, b, 1f)
+                        }
                     })
                 }
                 if (call.argument<String>("effect") == "mirror") {
@@ -389,7 +448,21 @@ class MainActivity : FlutterActivity() {
                     val kind = call.argument<String>("transition")
                     // 0 = jor par, 1 = jor se door
                     fun away(timeUs: Long) = cuts.minOf { kotlin.math.abs(timeUs - it) / 300_000f }.coerceIn(0f, 1f)
-                    if (kind == "zoom") {
+                    if (kind == "slide" || kind == "up" || kind == "flip" || kind == "shrink") {
+                        videoEffects.add(object : MatrixTransformation {
+                            override fun getMatrix(presentationTimeUs: Long): Matrix {
+                                val a = away(presentationTimeUs)
+                                return Matrix().apply {
+                                    when (kind) {
+                                        "slide" -> setTranslate(2f * (1f - a), 0f)
+                                        "up" -> setTranslate(0f, -2f * (1f - a))
+                                        "flip" -> setScale(a.coerceAtLeast(0.02f), 1f)
+                                        else -> setScale(0.4f + 0.6f * a, 0.4f + 0.6f * a)
+                                    }
+                                }
+                            }
+                        })
+                    } else if (kind == "zoom") {
                         videoEffects.add(object : MatrixTransformation {
                             override fun getMatrix(presentationTimeUs: Long): Matrix {
                                 val scale = 1f + 0.4f * (1f - away(presentationTimeUs))
@@ -447,6 +520,11 @@ class MainActivity : FlutterActivity() {
                         override fun getText(presentationTimeUs: Long) =
                             if (!timed || presentationTimeUs in start..end) styled else SpannableString(" ")
                         override fun getOverlaySettings(presentationTimeUs: Long): StaticOverlaySettings {
+                            val keys = call.argument<Map<String, Any>>("textKeys").orEmpty()
+                            if (keys.values.any { (it as List<*>).isNotEmpty() }) {
+                                return keyed(keys, presentationTimeUs,
+                                    call.argument<Number>("textX")!!.toFloat(), call.argument<Number>("position")!!.toFloat())
+                            }
                             val anim = call.argument<String>("textAnim")
                             if (anim == "none") return position
                             val p = ((presentationTimeUs - (if (timed) start else 0L)) / 600_000f).coerceIn(0f, 1f)
@@ -460,6 +538,44 @@ class MainActivity : FlutterActivity() {
                     }
                     textEffect = OverlayEffect(listOf(overlay))
                     videoEffects.add(textEffect!!)
+                }
+                // Text 2, 3...: waqt wali layer sirf main video par, poore waqt wali jore hue clips par bhi
+                val timedLayers = mutableListOf<Effect>()
+                call.argument<List<Map<String, Any>>>("texts").orEmpty().forEach { layer ->
+                    val words = layer["text"] as String
+                    val styled = SpannableString(words)
+                    val flag = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    styled.setSpan(ForegroundColorSpan((layer["color"] as Number).toInt()), 0, words.length, flag)
+                    if (layer["sticker"] != true) styled.setSpan(BackgroundColorSpan(Color.argb(160, 0, 0, 0)), 0, words.length, flag)
+                    styled.setSpan(AbsoluteSizeSpan((layer["size"] as Number).toInt()), 0, words.length, flag)
+                    if (call.argument<Boolean>("nastaliq") == true && Build.VERSION.SDK_INT >= 28) {
+                        styled.setSpan(TypefaceSpan(Typeface.createFromAsset(assets, "flutter_assets/assets/urdu.ttf")), 0, words.length, flag)
+                    }
+                    if (call.argument<Boolean>("shadow") == true) {
+                        styled.setSpan(object : CharacterStyle() {
+                            override fun updateDrawState(paint: TextPaint) {
+                                paint.setShadowLayer(6f, 3f, 3f, Color.BLACK)
+                            }
+                        }, 0, words.length, flag)
+                    }
+                    val place = StaticOverlaySettings.Builder()
+                        .setBackgroundFrameAnchor((layer["x"] as Number).toFloat(), (layer["y"] as Number).toFloat())
+                        .build()
+                    val length = call.argument<Number>("duration")!!.toLong() * 1000
+                    val from = (layer["from"] as Number).toDouble()
+                    val to = (layer["to"] as Number).toDouble()
+                    val limited = from > 0.0 || to < 1.0
+                    val effect = OverlayEffect(listOf(object : TextOverlay() {
+                        override fun getText(presentationTimeUs: Long) =
+                            if (!limited || presentationTimeUs in (from * length).toLong()..(to * length).toLong()) styled else SpannableString(" ")
+                        override fun getOverlaySettings(presentationTimeUs: Long): StaticOverlaySettings {
+                            val keys = layer["keys"] as? Map<String, Any> ?: return place
+                            if (keys.values.all { (it as List<*>).isEmpty() }) return place
+                            return keyed(keys, presentationTimeUs, (layer["x"] as Number).toFloat(), (layer["y"] as Number).toFloat())
+                        }
+                    }))
+                    if (limited) timedLayers.add(effect)
+                    videoEffects.add(effect)
                 }
                 val mask = call.argument<String>("mask")
                 if (mask != "none") {
@@ -508,7 +624,75 @@ class MainActivity : FlutterActivity() {
                 if (denoise || fadeAudio) {
                     audio.add(CleanAudio(denoise, fadeAudio, if (noClips) outMs else 0L))
                 }
-                val joinEffects = if (call.argument<Boolean>("timed") == true) videoEffects.filter { it !== textEffect } else videoEffects
+                val captions = call.argument<List<Map<String, Any>>>("captionTimes").orEmpty()
+                if (captions.isNotEmpty()) {
+                    val urduFont = if (call.argument<Boolean>("nastaliq") == true && Build.VERSION.SDK_INT >= 28)
+                        Typeface.createFromAsset(assets, "flutter_assets/assets/urdu.ttf") else null
+                    val kind = call.argument<String>("captionStyle") ?: "plain"
+                    val yellow = Color.rgb(255, 213, 79)
+                    val flag = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    fun styled(words: String, from: Int, to: Int): SpannableString {
+                        val text = SpannableString(words)
+                        val base = if (kind == "yellow" || kind == "word") yellow else Color.WHITE
+                        text.setSpan(ForegroundColorSpan(base), 0, words.length, flag)
+                        text.setSpan(BackgroundColorSpan(Color.argb(160, 0, 0, 0)), 0, words.length, flag)
+                        text.setSpan(AbsoluteSizeSpan(if (kind == "word") 64 else 40), 0, words.length, flag)
+                        if (urduFont != null && Build.VERSION.SDK_INT >= 28) text.setSpan(TypefaceSpan(urduFont), 0, words.length, flag)
+                        if (kind == "highlight") text.setSpan(ForegroundColorSpan(yellow), from, to, flag)
+                        if (kind == "box") {
+                            text.setSpan(ForegroundColorSpan(Color.BLACK), from, to, flag)
+                            text.setSpan(BackgroundColorSpan(yellow), from, to, flag)
+                        }
+                        return text
+                    }
+                    // har lafz ke liye ek tayar tasveer: (shuru, khatam, text)
+                    val ready = captions.flatMap { c ->
+                        val words = c["t"] as String
+                        val parts = Regex("\\S+").findAll(words).toList()
+                        val starts = (c["w"] as List<*>).map { (it as Number).toLong() * 1000 }
+                        val begin = (c["s"] as Number).toLong() * 1000
+                        val end = (c["e"] as Number).toLong() * 1000
+                        parts.mapIndexed { i, part ->
+                            val from = if (i == 0) begin else starts[i].coerceIn(begin, end)
+                            val to = if (i == parts.lastIndex) end else starts[i + 1].coerceIn(begin, end)
+                            val shown = if (kind == "word") styled(part.value, 0, part.value.length)
+                                else styled(words, part.range.first, part.range.last + 1)
+                            Triple(from, to, shown)
+                        }
+                    }
+                    val bottom = StaticOverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.82f).build()
+                    videoEffects.add(OverlayEffect(listOf(object : TextOverlay() {
+                        override fun getText(presentationTimeUs: Long) =
+                            ready.firstOrNull { presentationTimeUs >= it.first && presentationTimeUs < it.second }?.third
+                                ?: SpannableString(" ")
+                        override fun getOverlaySettings(presentationTimeUs: Long) = bottom
+                    })))
+                }
+                val videoKeys = call.argument<Map<String, Any>>("videoKeys").orEmpty()
+                val mainOnly = mutableListOf<Effect>()
+                if (videoKeys.values.any { (it as List<*>).isNotEmpty() }) {
+                    val aspect = call.argument<Number>("frameW")!!.toFloat() / call.argument<Number>("frameH")!!.toFloat()
+                    mainOnly.add(object : MatrixTransformation {
+                        override fun getMatrix(presentationTimeUs: Long): Matrix {
+                            val t = presentationTimeUs / 1000.0
+                            val zoom = keyValue(videoKeys, "zoom", t, 1f)
+                            return Matrix().apply {
+                                setScale(zoom * aspect, zoom)
+                                postRotate(-keyValue(videoKeys, "turn", t, 0f))
+                                postScale(1f / aspect, 1f)
+                                postTranslate(keyValue(videoKeys, "x", t, 0f), keyValue(videoKeys, "y", t, 0f))
+                            }
+                        }
+                    })
+                    mainOnly.add(object : RgbMatrix {
+                        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+                            val a = keyValue(videoKeys, "alpha", presentationTimeUs / 1000.0, 1f)
+                            return floatArrayOf(a, 0f, 0f, 0f, 0f, a, 0f, 0f, 0f, 0f, a, 0f, 0f, 0f, 0f, 1f)
+                        }
+                    })
+                }
+                val mainTimed = call.argument<Boolean>("timed") == true
+                val joinEffects = videoEffects.filter { it !in timedLayers && !(mainTimed && it === textEffect) }
                 val joined = call.argument<List<Map<String, Any>>>("joins").orEmpty().map { clip ->
                     val source = MediaItem.Builder().setUri(Uri.fromFile(File(clip["path"] as String)))
                     val from = (clip["start"] as Number).toLong()
@@ -533,7 +717,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 val video = EditedMediaItem.Builder(item)
-                    .setEffects(Effects(audio, videoEffects))
+                    .setEffects(Effects(audio, videoEffects.toMutableList().apply { addAll(indexOfFirst { it is OverlayEffect }.let { if (it < 0) size else it }, mainOnly) }))
                     .build()
                 val sequences = mutableListOf(EditedMediaItemSequence.withAudioAndVideoFrom(listOf(video) + joined))
                 call.argument<String>("music")?.let { path ->
@@ -569,6 +753,33 @@ class MainActivity : FlutterActivity() {
                     sequences.add(EditedMediaItemSequence.withAudioFrom(listOf(
                         EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(effect)))).build())))
                 }
+                call.argument<List<Map<String, Any>>>("audios").orEmpty().forEach { layer ->
+                    val path = layer["path"] as String
+                    val at = (layer["at"] as Number).toLong()
+                    val outMs = call.argument<Number>("totalMs")!!.toLong()
+                    val begin = (layer["in"] as? Number)?.toLong() ?: 0L
+                    val vol = (layer["vol"] as? Number)?.toFloat() ?: 1f
+                    if (File(path).length() > 0 && at < outMs && vol > 0f && hasSound(path)) {
+                        val len = minOf((layer["len"] as Number).toLong(), outMs - at, lengthMs(path) - begin)
+                        if (len > 0) {
+                            val sound = MediaItem.Builder().setUri(Uri.fromFile(File(path)))
+                                .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(begin).setEndPositionMs(begin + len).build())
+                            val fader = LayerFade(vol,
+                                (layer["fin"] as? Number)?.toFloat() ?: 0f,
+                                (layer["fout"] as? Number)?.toFloat() ?: 0f, len) { ms ->
+                                    keyValue((layer["keys"] as? Map<String, Any>).orEmpty(), "vol", (at + ms).toDouble(), 1f)
+                                }
+                            val track = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                            if (at > 0) track.addGap(at * 1000)
+                            track.addItem(EditedMediaItem.Builder(sound.build())
+                                .setRemoveVideo(true)
+                                .setEffects(Effects(listOf(fader), emptyList()))
+                                .build())
+                            sequences.add(track.build())
+                        }
+                    }
+                }
                 val transformer = Transformer.Builder(this)
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -586,34 +797,69 @@ class MainActivity : FlutterActivity() {
                 running = transformer
                 pending = result
                                 var compositor: VideoCompositorSettings? = null
+                val insets = mutableListOf<Map<String, Any>>()
                 val small = call.argument<String>("pip").orEmpty()
-                if (small.isNotEmpty() && File(small).length() > 0) {
-                    val inset = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(small))))
-                        .setRemoveAudio(true)
-                        .build()
-                    // pehla video sequence sab se upar banta hai
-                    sequences.add(0, EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                        .addItems(listOf(inset))
-                        .setIsLooping(true)
-                        .build())
-                    val corner = call.argument<String>("pipCorner") ?: "tr"
-                    val x = if (corner.endsWith("l")) -0.6f else 0.6f
-                    val y = if (corner.startsWith("t")) 0.6f else -0.6f
+                if (small.isNotEmpty()) {
+                    insets.add(mapOf("path" to small, "corner" to (call.argument<String>("pipCorner") ?: "tr")))
+                }
+                insets.addAll(call.argument<List<Map<String, Any>>>("videos").orEmpty())
+                val whole = call.argument<Number>("totalMs")!!.toLong()
+                insets.removeAll { File(it["path"] as String).length() == 0L || ((it["at"] as? Number)?.toLong() ?: 0L) >= whole }
+                if (insets.isNotEmpty()) {
+                    // pehle wale video sequence sab se upar bante hain, main video aakhir mein
+                    insets.forEachIndexed { i, layer ->
+                        val path = layer["path"] as String
+                        val source = MediaItem.Builder().setUri(Uri.fromFile(File(path)))
+                        val track = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                        if (!layer.containsKey("len")) {
+                            // purani chhoti video: baar baar
+                            track.addItem(EditedMediaItem.Builder(source.build()).setRemoveAudio(true).build())
+                            track.setIsLooping(true)
+                        } else {
+                            val at = (layer["at"] as Number).toLong()
+                            val begin = (layer["in"] as Number).toLong()
+                            val full = lengthMs(path)
+                            val len = minOf((layer["len"] as Number).toLong(), whole - at, full - begin).coerceAtLeast(100L)
+                            // pehle aur baad mein ruki tasveer, jo nazar nahi aati
+                            if (at > 0) track.addItem(freezeItem(path, begin, at, emptyList()))
+                            source.setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(begin).setEndPositionMs(begin + len).build())
+                            track.addItem(EditedMediaItem.Builder(source.build()).setRemoveAudio(true).build())
+                            val rest = whole - at - len
+                            if (rest > 50) track.addItem(freezeItem(path, (begin + len - 100).coerceAtLeast(0L), rest, emptyList()))
+                        }
+                        sequences.add(i, track.build())
+                    }
                     compositor = (object : VideoCompositorSettings {
-                        private var scale = 0.35f
+                        private val scales = FloatArray(insets.size) { 0.35f }
 
                         override fun getOutputSize(inputSizes: List<Size>): Size {
-                            val main = inputSizes[1]
-                            // chhoti video frame ke 35% ke andar rahe
-                            scale = 0.35f * minOf(
-                                main.width.toFloat() / inputSizes[0].width, main.height.toFloat() / inputSizes[0].height)
+                            val main = inputSizes[insets.size]
+                            for (i in insets.indices) {
+                                scales[i] = 0.35f * minOf(
+                                    main.width.toFloat() / inputSizes[i].width, main.height.toFloat() / inputSizes[i].height)
+                            }
                             return main
                         }
 
-                        override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings =
-                            if (inputId == 0) StaticOverlaySettings.Builder()
-                                .setScale(scale, scale).setBackgroundFrameAnchor(x, y).build()
-                            else StaticOverlaySettings.Builder().build()
+                        override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+                            if (inputId >= insets.size) return StaticOverlaySettings.Builder().build()
+                            val layer = insets[inputId]
+                            val corner = layer["corner"] as String
+                            val keys = (layer["keys"] as? Map<String, Any>).orEmpty()
+                            val t = presentationTimeUs / 1000.0
+                            val from = ((layer["at"] as? Number)?.toLong() ?: 0L) * 1000
+                            val len = (layer["len"] as? Number)?.toLong()
+                            val visible = len == null || presentationTimeUs in from..(from + len * 1000)
+                            return StaticOverlaySettings.Builder()
+                                .setScale(scales[inputId] * keyValue(keys, "scale", t, 1f), scales[inputId] * keyValue(keys, "scale", t, 1f))
+                                .setBackgroundFrameAnchor(
+                                    keyValue(keys, "x", t, if (corner.endsWith("l")) -0.6f else 0.6f).coerceIn(-1f, 1f),
+                                    keyValue(keys, "y", t, if (corner.startsWith("t")) 0.6f else -0.6f).coerceIn(-1f, 1f))
+                                .setRotationDegrees(-keyValue(keys, "turn", t, 0f))
+                                .setAlphaScale(if (visible) keyValue(keys, "alpha", t, 1f) else 0f)
+                                .build()
+                        }
                     })
                 }
                 val composition = Composition.Builder(sequences)
@@ -637,6 +883,38 @@ class MainActivity : FlutterActivity() {
         mixer.putChannelMixingMatrix(ChannelMixingMatrix(1, 1, floatArrayOf(level)))
         mixer.putChannelMixingMatrix(ChannelMixingMatrix(2, 2, floatArrayOf(level, 0f, 0f, level)))
         return listOf(mixer)
+    }
+}
+
+/** Layer ka volume aur fade. 16-bit PCM par chalta hai. */
+private class LayerFade(private val volume: Float, private val inSec: Float, private val outSec: Float, private val totalMs: Long,
+    private val curve: (Float) -> Float) :
+    BaseAudioProcessor() {
+    private var frames = 0L
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        }
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val channels = inputAudioFormat.channelCount
+        val output = replaceOutputBuffer(inputBuffer.remaining())
+        while (inputBuffer.remaining() >= channels * 2) {
+            val ms = frames * 1000f / inputAudioFormat.sampleRate
+            var level = volume * curve(ms)
+            if (inSec > 0f) level *= (ms / (inSec * 1000f)).coerceIn(0f, 1f)
+            if (outSec > 0f) level *= ((totalMs - ms) / (outSec * 1000f)).coerceIn(0f, 1f)
+            for (c in 0 until channels) output.putShort((inputBuffer.short * level).toInt().coerceIn(-32768, 32767).toShort())
+            frames++
+        }
+        output.flip()
+    }
+
+    override fun onFlush() {
+        frames = 0L
     }
 }
 
