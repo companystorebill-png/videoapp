@@ -62,7 +62,6 @@ class _EditorState extends State<Editor> {
   List<Map<String, dynamic>> joins = [];
   List<Uint8List> thumbs = [];
   RangeValues textSpan = const RangeValues(0, 1);
-      resetTexts();
   String? logo;
   final undos = <Map<String, dynamic>>[];
   final redos = <Map<String, dynamic>>[];
