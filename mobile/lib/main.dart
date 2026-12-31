@@ -29,7 +29,9 @@ Future<void> main() async {
   await Api.load();
   runApp(MaterialApp(
     debugShowCheckedModeBanner: false,
-    theme: ThemeData.dark(useMaterial3: true),
+    theme: ThemeData.dark(useMaterial3: true).copyWith(
+      scaffoldBackgroundColor: Colors.black,
+      appBarTheme: const AppBarTheme(backgroundColor: Colors.black)),
     home: Api.token == null ? const Login() : const Editor(),
   ));
 }
@@ -1531,17 +1533,46 @@ class _EditorState extends State<Editor> {
                             }));
 
   /// Chune hue tab ke tools.
+  bool open = false;
+  static const tabColors = [Colors.white, Colors.white, Colors.white, Colors.white, Colors.white];
+  static const tabGuides = [
+    'Video kaatein: line ko jagah par laayein, phir Split dabayein',
+    'Likhai lagayein. Khiskane ke liye text ko der tak dabayein',
+    'Music, apni awaaz ya sound effect lagayein',
+    'Video ko khoobsurat banayein',
+    'Size, speed aur filter badlein',
+  ];
+
+  Widget tile(IconData icon, String label, {bool off = false}) => Opacity(
+      opacity: off ? 0.35 : 1,
+      child: SizedBox(
+        width: 74,
+        height: 68,
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Icon(icon, color: Colors.white, size: 24),
+          const SizedBox(height: 5),
+          Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 10.5, height: 1.1, color: Colors.white)),
+        ]),
+      ));
+
+  Widget tool(IconData icon, String label, VoidCallback? onTap) =>
+      InkWell(onTap: onTap, borderRadius: BorderRadius.circular(14), child: tile(icon, label, off: onTap == null));
+
+  Widget grid(List<Widget> children) => SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(children: children));
+
+  Widget heading(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+      child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600)));
+
   List<Widget> tools(VideoPlayerController p) => switch (tab) {
         0 => [
-            Wrap(alignment: WrapAlignment.center, children: [
-TextButton.icon(
-                    onPressed: busy ? null : split,
-                    icon: const Icon(Icons.content_cut),
-                    label: const Text('Split')),
-                TextButton.icon(
-                    onPressed: busy ? null : freeze,
-                    icon: const Icon(Icons.ac_unit),
-                    label: const Text('Freeze 2s')),
+            grid([
+tool(Icons.content_cut, 'Split', busy ? null : split),
+                tool(Icons.ac_unit, 'Freeze 2s', busy ? null : freeze),
                 PopupMenuButton<List<double>>(
                     enabled: !busy,
                     onSelected: speedCurve,
@@ -1551,47 +1582,24 @@ TextButton.icon(
                       PopupMenuItem(value: [1.5, 2.0], child: Text('Dheere dheere tez')),
                       PopupMenuItem(value: <double>[], child: Text('Apni marzi (5 hisse)')),
                     ],
-                    child: const Padding(padding: EdgeInsets.all(12), child: Text('Speed curve'))),
-                TextButton.icon(
-                    onPressed: busy ? null : reverse,
-                    icon: const Icon(Icons.fast_rewind),
-                    label: const Text('Reverse (5s tak)')),
-                TextButton.icon(
-                    onPressed: busy ? null : autoCut,
-                    icon: const Icon(Icons.auto_fix_high),
-                    label: const Text('Khamoshi kaatein')),
-TextButton(
-                      onPressed: busy ? null : addClip,
-                      child: Text('Clip jorein (${joins.length})')),
-                TextButton.icon(
-                    onPressed: busy ? null : showKeyframes,
-                    icon: const Icon(Icons.diamond_outlined),
-                    label: const Text('Keyframes')),
-                TextButton(
-                    onPressed: busy || items('videos').length >= 2 ? null : addVideoLayer,
-                    child: const Text('Video layer')),
+                    child: tile(Icons.speed, 'Speed curve', off: busy)),
+                tool(Icons.fast_rewind, 'Reverse (5s tak)', busy ? null : reverse),
+                tool(Icons.auto_fix_high, 'Khamoshi kaatein', busy ? null : autoCut),
+tool(Icons.playlist_add, 'Clip jorein (${joins.length})', busy ? null : addClip),
+                tool(Icons.diamond_outlined, 'Keyframes', busy ? null : showKeyframes),
+                tool(Icons.picture_in_picture, 'Video layer', busy || items('videos').length >= 2 ? null : addVideoLayer),
                 for (final (i, _) in items('videos').indexed)
                   InputChip(
                       label: Text('Video layer ${i + 1}'),
                       onPressed: busy ? null : () => editSound('videos', i),
                       onDeleted: busy ? null : () => removeItem('videos', i)),
 ]),
-            if (joins.isNotEmpty) TextButton.icon(
-                      onPressed: busy ? null : fullPreview,
-                      icon: const Icon(Icons.playlist_play),
-                      label: const Text('Poora preview')),
+            if (joins.isNotEmpty) grid([tool(Icons.playlist_play, 'Poora preview', busy ? null : fullPreview)]),
           ],
         1 => [
-            const Text('Text ya sticker khiskane ke liye der tak dabayein', textAlign: TextAlign.center),
-            Wrap(alignment: WrapAlignment.center, children: [
-TextButton.icon(
-                      onPressed: busy ? null : editText,
-                      icon: const Icon(Icons.title),
-                      label: Text(overlayText.isEmpty ? 'Text' : 'Text badlein')),
-                TextButton.icon(
-                    onPressed: busy || layers.length >= 10 ? null : () => editText(-1),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Aur text')),
+                        grid([
+tool(Icons.title, overlayText.isEmpty ? 'Text' : 'Text badlein', busy ? null : editText),
+                tool(Icons.add, 'Aur text', busy || layers.length >= 10 ? null : () => editText(-1)),
                 PopupMenuButton<String>(
                     enabled: !busy && layers.length < 10,
                     onSelected: addSticker,
@@ -1599,11 +1607,8 @@ TextButton.icon(
                           for (final e in stickerEmojis)
                             PopupMenuItem(value: e, child: Text(e))
                         ],
-                    child: const Padding(padding: EdgeInsets.all(12), child: Text('Sticker layer'))),
-                TextButton.icon(
-                    onPressed: busy ? null : autoCaptions,
-                    icon: const Icon(Icons.closed_caption),
-                    label: const Text('Auto captions')),
+                    child: tile(Icons.emoji_emotions, 'Sticker layer', off: busy || layers.length >= 10)),
+                tool(Icons.closed_caption, 'Auto captions', busy ? null : autoCaptions),
                 if (captions.isNotEmpty) ...[
                   for (final style in captionStyles.entries)
                     ChoiceChip(
@@ -1613,25 +1618,20 @@ TextButton.icon(
                           remember();
                           setState(() => fx = {...fx, 'captionStyle': style.key});
                         }),
-                  TextButton(
-                      onPressed: busy ? null : editCaptions,
-                      child: Text('Captions badlein (${captions.length})')),
-                  TextButton(
-                      onPressed: busy ? null : () {
+                  tool(Icons.edit_note, 'Captions badlein (${captions.length})', busy ? null : editCaptions),
+                  tool(Icons.delete_outline, 'Captions hatayein', busy ? null : () {
                         remember();
                         setState(() => fx = {...fx, 'captions': <dynamic>[]});
-                      },
-                      child: const Text('Captions hatayein')),
+                      }),
                 ],
                 for (var i = 0; i < layers.length; i++)
                   InputChip(
                       label: Text(layers[i]['text'] as String, overflow: TextOverflow.ellipsis),
                       onPressed: busy || layers[i]['sticker'] == true ? () {} : () => editText(i),
                       onDeleted: busy ? null : () => removeLayer(i)),
-TextButton(
-                      onPressed: busy ? null : addLogo,
-                      child: Text(logo == null ? 'Logo' : 'Logo badlein')),
+tool(Icons.branding_watermark, logo == null ? 'Logo' : 'Logo badlein', busy ? null : addLogo),
 ]),
+            heading('Tayyar design (ek tap mein)'),
             Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
                   for (final t in templates)
                     ActionChip(
@@ -1640,10 +1640,9 @@ TextButton(
                 ]),
           ],
         2 => [
-            Wrap(alignment: WrapAlignment.center, children: [
+            grid([
               if (musicPath != null)
-                TextButton(
-                    onPressed: busy ? null : () async {
+                tool(Icons.layers, 'Music ko layer banayein', busy ? null : () async {
                       final path = musicPath!;
                       await addAudio(path, musicTitle ?? 'Music');
                       if (mounted) setState(() {
@@ -1651,37 +1650,23 @@ TextButton(
                         musicId = null;
                         musicTitle = null;
                       });
-                    },
-                    child: const Text('Music ko layer banayein')),
-              TextButton.icon(
-                  onPressed: busy ? null : addGalleryAudio,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Video se audio layer')),
+                    }),
+              tool(Icons.add, 'Video se audio layer', busy ? null : addGalleryAudio),
               for (final (i, a) in items('audios').indexed)
                 InputChip(
                     label: Text('♪ ${a['name']}'),
                     onPressed: busy ? null : () => editSound('audios', i),
                     onDeleted: busy ? null : () => removeItem('audios', i)),
             ]),
-            Wrap(alignment: WrapAlignment.center, children: [
-TextButton.icon(
-                      onPressed: busy ? null : chooseMusic,
-                      icon: const Icon(Icons.music_note),
-                      label: Text(musicTitle ?? 'Music')),
-TextButton.icon(
-                      onPressed: busy ? null : record,
-                      icon: Icon(recording ? Icons.stop : Icons.mic),
-                      label: Text(recording ? 'Record band karein' : 'Voice-over')),
+            grid([
+tool(Icons.music_note, musicTitle ?? 'Music', busy ? null : chooseMusic),
+tool(recording ? Icons.stop : Icons.mic, recording ? 'Record band karein' : 'Voice-over', busy ? null : record),
                   if (fx['voice'] != '' && !recording)
-                    TextButton(
-                        onPressed: busy ? null : () {
+                    tool(Icons.voice_over_off, 'Voice hatayein', busy ? null : () {
                           remember();
                           setState(() => fx['voice'] = '');
-                        },
-                        child: const Text('Voice hatayein')),
-                  TextButton(
-                      onPressed: busy || recording ? null : speak,
-                      child: const Text('Text se awaaz')),
+                        }),
+                  tool(Icons.record_voice_over, 'Text se awaaz', busy || recording ? null : speak),
 PopupMenuButton<String>(
                       enabled: !busy,
                       onSelected: addSfx,
@@ -1691,7 +1676,7 @@ PopupMenuButton<String>(
                         PopupMenuItem(value: 'whoosh', child: Text('Whoosh')),
                         PopupMenuItem(value: '', child: Text('Saare effects hatayein')),
                       ],
-                      child: const Padding(padding: EdgeInsets.all(12), child: Text('Sound effect'))),
+                      child: tile(Icons.graphic_eq, 'Sound effect', off: busy)),
 ]),
             volume('Video awaaz', videoVolume, (v) {
                   videoVolume = v;
@@ -1701,23 +1686,14 @@ PopupMenuButton<String>(
                   volume('Music awaaz', musicVolume, (v) => musicVolume = v),
           ],
         3 => [
-            Wrap(alignment: WrapAlignment.center, children: [
-TextButton(
-                      onPressed: busy ? null : enhance,
-                      child: const Text('Auto enhance')),
-TextButton(
-                      onPressed: busy ? null : pip,
-                      child: Text(fx['pip'] == '' ? 'Video par video' : 'Chhoti video hatayein')),
-                  TextButton(
-                      onPressed: busy ? null : greenImage,
-                      child: const Text('Green screen tasveer')),
+            grid([
+tool(Icons.auto_awesome, 'Auto enhance', busy ? null : enhance),
+tool(Icons.video_collection, fx['pip'] == '' ? 'Video par video' : 'Chhoti video hatayein', busy ? null : pip),
+                  tool(Icons.wallpaper, 'Green screen tasveer', busy ? null : greenImage),
 ]),
           ],
         _ => [
-            TextButton.icon(
-                    onPressed: busy ? null : options,
-                    icon: const Icon(Icons.tune),
-                    label: const Text('Size, speed, filter')),
+            tool(Icons.tune, 'Size, speed, filter', busy ? null : options),
           ],
       };
 
@@ -1725,44 +1701,70 @@ TextButton(
   Widget build(BuildContext context) {
     final p = player;
     return Scaffold(
-      appBar: AppBar(titleSpacing: 8, actions: [
-        IconButton(
-            tooltip: 'Saved projects',
-            onPressed: busy ? null : openProjects,
-            icon: const Icon(Icons.folder)),
-        IconButton(onPressed: busy ? null : pick, icon: const Icon(Icons.video_library)),
-        IconButton(
-            tooltip: 'Upload aur project save',
-            onPressed: busy || source == null ? null : saveProject,
-            icon: const Icon(Icons.cloud_upload)),
-        IconButton(
-            tooltip: 'Logout',
-            onPressed: busy ? null : logout,
-            icon: const Icon(Icons.logout)),
+      appBar: AppBar(toolbarHeight: 48, titleSpacing: 0, actions: [
+        IconButton(tooltip: 'Projects', onPressed: busy ? null : openProjects, icon: const Icon(Icons.folder_outlined)),
+        IconButton(tooltip: 'Naya video', onPressed: busy ? null : pick, icon: const Icon(Icons.add_box_outlined)),
+        IconButton(tooltip: 'Save', onPressed: busy || source == null ? null : saveProject, icon: const Icon(Icons.cloud_upload_outlined)),
+        IconButton(tooltip: 'Logout', onPressed: busy ? null : logout, icon: const Icon(Icons.logout)),
         if (p != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: FilledButton(
+                style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF00D1D9),
+                    foregroundColor: Colors.black,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
                 onPressed: busy ? null : save, child: const Text('Export')),
           ),
       ]),
       bottomNavigationBar: p == null
           ? null
-          : NavigationBar(
-              selectedIndex: tab,
-              onDestinationSelected: (i) => setState(() => tab = i),
-              destinations: const [
-                NavigationDestination(icon: Icon(Icons.content_cut), label: 'Cut'),
-                NavigationDestination(icon: Icon(Icons.title), label: 'Text'),
-                NavigationDestination(icon: Icon(Icons.music_note), label: 'Audio'),
-                NavigationDestination(icon: Icon(Icons.auto_fix_high), label: 'Effects'),
-                NavigationDestination(icon: Icon(Icons.tune), label: 'Size'),
-              ]),
+          : SafeArea(
+              child: Container(
+                color: const Color(0xFF121212),
+                height: open ? (tab == 4 || tab == 0 || tab == 3 ? 112 : 190) : 72,
+                child: open
+                    ? Column(children: [
+                        SizedBox(
+                            height: 38,
+                            child: Row(children: [
+                              IconButton(
+                                  padding: EdgeInsets.zero,
+                                  icon: const Icon(Icons.keyboard_arrow_down),
+                                  onPressed: () => setState(() => open = false)),
+                              Expanded(
+                                  child: Text(tabGuides[tab],
+                                      maxLines: 2,
+                                      style: const TextStyle(fontSize: 11, color: Colors.white54))),
+                            ])),
+                        Expanded(child: ListView(key: ValueKey(tab), padding: EdgeInsets.zero, children: tools(p))),
+                      ])
+                    : Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+                        for (final (i, item) in const [
+                          (Icons.content_cut, 'Edit'),
+                          (Icons.title, 'Text'),
+                          (Icons.music_note, 'Audio'),
+                          (Icons.auto_fix_high, 'Effects'),
+                          (Icons.aspect_ratio, 'Size'),
+                        ].indexed)
+                          InkWell(
+                              onTap: () => setState(() {
+                                    tab = i;
+                                    open = true;
+                                  }),
+                              child: tile(item.$1, item.$2)),
+                      ]),
+              )),
       body: SafeArea(
         child: p == null
             ? Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                FilledButton(onPressed: pick, child: const Text('Video select karein')),
+                const Icon(Icons.movie_creation_outlined, size: 72),
+                const SizedBox(height: 16),
+                const Text('1. Video chunein\n2. Kaatein, text aur music lagayein\n3. Export dabayein',
+                    style: TextStyle(fontSize: 16, height: 1.9)),
+                const SizedBox(height: 20),
+                FilledButton.icon(onPressed: pick, icon: const Icon(Icons.add), label: const Text('Video select karein')),
                 if (draft?.existsSync() ?? false)
                   TextButton(onPressed: busy ? null : openDraft, child: const Text('Pichla draft kholein')),
               ]))
@@ -1780,7 +1782,8 @@ TextButton(
                                 onPressed: play,
                                 iconSize: 44,
                                 icon: Icon(v.isPlaying ? Icons.pause_circle : Icons.play_circle)),
-                            Text(time(v.position.inMilliseconds.toDouble())),
+                            Text('${time(v.position.inMilliseconds.toDouble())} / ${time(range.end)}',
+                                style: const TextStyle(fontSize: 12)),
                           ])),
                   IconButton(
                       tooltip: 'Redo',
@@ -1837,9 +1840,6 @@ TextButton(
                                 onPressed: () => channel.invokeMethod('cancel'),
                                 child: const Text('Cancel')),
                           ])),
-                SizedBox(
-                    height: 120,
-                    child: ListView(key: ValueKey(tab), children: tools(p))),
               ]),
       ),
     );
