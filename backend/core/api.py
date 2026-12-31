@@ -8,6 +8,7 @@ from rest_framework import generics, permissions, serializers, viewsets
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.throttling import AnonRateThrottle
 from .models import Music, Project, Video, VideoTemplate
+from .validators import is_video
 
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, validators=[validate_password])
@@ -58,6 +59,8 @@ class VideoSerializer(serializers.ModelSerializer):
     def validate_file(self, f):
         if f.size > MAX_VIDEO_SIZE:
             raise serializers.ValidationError("Video 200 MB se bari hai.")
+        if not is_video(f):
+            raise serializers.ValidationError("Ye asli video file nahi hai.")
         return f
 
 class Videos(generics.ListCreateAPIView):

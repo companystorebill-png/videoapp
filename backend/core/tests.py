@@ -10,6 +10,7 @@ from rest_framework.test import APITestCase
 from .models import Video
 
 MEDIA = tempfile.mkdtemp()
+DATA = b"\x00\x00\x00\x18ftypmp42"  # mp4 ka shuru
 
 
 @override_settings(MEDIA_ROOT=MEDIA)
@@ -24,14 +25,14 @@ class VideoTests(APITestCase):
         self.sara = User.objects.create_user("sara", password="x-test-pass-2")
         self.client.force_authenticate(self.ali)
 
-    def upload(self, name="a.mp4"):
-        f = SimpleUploadedFile(name, b"12345", content_type="video/mp4")
+    def upload(self, name="a.mp4", data=DATA):
+        f = SimpleUploadedFile(name, data, content_type="video/mp4")
         return self.client.post("/api/videos/", {"file": f}, format="multipart")
 
     def test_upload_and_list(self):
         r = self.upload()
         self.assertEqual(r.status_code, 201)
-        self.assertEqual(r.data["size"], 5)
+        self.assertEqual(r.data["size"], len(DATA))
         self.assertEqual(len(self.client.get("/api/videos/").data), 1)
 
     def test_owner_only(self):
@@ -47,6 +48,9 @@ class VideoTests(APITestCase):
     def test_wrong_type(self):
         self.assertEqual(self.upload("a.txt").status_code, 400)
 
+    def test_fake_video(self):
+        self.assertEqual(self.upload(data=b"ye video nahi hai").status_code, 400)
+
     def test_too_big(self):
         with patch("core.api.MAX_VIDEO_SIZE", 4):
             self.assertEqual(self.upload().status_code, 400)
@@ -55,7 +59,7 @@ class VideoTests(APITestCase):
         pk = self.upload().data["id"]
         r = self.client.get(f"/api/videos/{pk}/download/")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(b"".join(r.streaming_content), b"12345")
+        self.assertEqual(b"".join(r.streaming_content), DATA)
         self.assertIn("a.mp4", r["Content-Disposition"])
 
     def test_delete_removes_file(self):
