@@ -1579,7 +1579,7 @@ class _EditorState extends State<Editor> {
                             }));
 
   /// Chune hue tab ke tools.
-  bool open = false;
+  bool toolsOpen = false;
   static const tabColors = [Colors.white, Colors.white, Colors.white, Colors.white, Colors.white];
   static const tabGuides = [
     'Video kaatein: line ko jagah par laayein, phir Split dabayein',
@@ -1769,8 +1769,8 @@ tool(Icons.video_collection, fx['pip'] == '' ? 'Video par video' : 'Chhoti video
           : SafeArea(
               child: Container(
                 color: const Color(0xFF121212),
-                height: open ? (tab == 4 || tab == 0 || tab == 3 ? 112 : 190) : 72,
-                child: open
+                height: toolsOpen ? (tab == 4 || tab == 0 || tab == 3 ? 112 : 190) : 72,
+                child: toolsOpen
                     ? Column(children: [
                         SizedBox(
                             height: 38,
@@ -1778,7 +1778,7 @@ tool(Icons.video_collection, fx['pip'] == '' ? 'Video par video' : 'Chhoti video
                               IconButton(
                                   padding: EdgeInsets.zero,
                                   icon: const Icon(Icons.keyboard_arrow_down),
-                                  onPressed: () => setState(() => open = false)),
+                                  onPressed: () => setState(() => toolsOpen = false)),
                               Expanded(
                                   child: Text(tabGuides[tab],
                                       maxLines: 2,
@@ -1797,7 +1797,7 @@ tool(Icons.video_collection, fx['pip'] == '' ? 'Video par video' : 'Chhoti video
                           InkWell(
                               onTap: () => setState(() {
                                     tab = i;
-                                    open = true;
+                                    toolsOpen = true;
                                   }),
                               child: tile(item.$1, item.$2)),
                       ]),
