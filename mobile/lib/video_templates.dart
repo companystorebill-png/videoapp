@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'api.dart';
@@ -35,11 +34,6 @@ class _VideoTemplateGalleryState extends State<VideoTemplateGallery> {
     }
   }
 
-  Future<void> fromGallery() async {
-    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
-    if (file != null && mounted) Navigator.pop(context, file.path);
-  }
-
   Widget card(IconData icon, String title, VoidCallback onTap) => Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -72,7 +66,6 @@ class _VideoTemplateGalleryState extends State<VideoTemplateGallery> {
                   child: GridView.count(crossAxisCount: 2, padding: const EdgeInsets.all(8), children: [
                 for (final t in templates)
                   card(Icons.play_circle_outline, '${(t as Map)['title']}', () => preview(t)),
-                card(Icons.video_library_outlined, 'Gallery se video', fromGallery),
               ])),
             ]);
           }));

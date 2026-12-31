@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1334,8 +1335,32 @@ class _EditorState extends State<Editor> {
   Future<ui.Image> decode(Uint8List bytes) async =>
       (await (await ui.instantiateImageCodec(bytes)).getNextFrame()).image;
 
+  /// Template se pehle shartein. Ek dafa qabool karne par dobara nahi poochta.
+  Future<bool> acceptTerms() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('terms_ok') == true) return true;
+    if (!mounted) return false;
+    final ok = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialog) => AlertDialog(
+                title: const Text('Istemal ki shartein'),
+                content: const SingleChildScrollView(
+                    child: Text('1. Sirf apni picture, ya us shakhs ki picture lagayein jis ne ijazat di ho.\n\n'
+                        '2. Fahash, tauheen-amaiz, dhamki wali ya gair qanooni picture mana hai.\n\n'
+                        '3. Kisi ko badnaam karne ya dhoka dene ke liye video na banayein.\n\n'
+                        '4. Khilaf warzi par aap ka account band kiya ja sakta hai.')),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Nahi')),
+                  FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Qabool hai')),
+                ]));
+    if (ok == true) await prefs.setBool('terms_ok', true);
+    return ok == true;
+  }
+
   /// Hari jagah wali video mein user ki picture fit karta hai. Picture export mein lagti hai.
   Future<void> videoTemplate() async {
+    if (!await acceptTerms() || !mounted) return;
     if (player != null && !await confirm('Nayi video banayein? Abhi ki editing hat jayegi')) return;
     player?.pause();
     final video = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const VideoTemplateGallery()));
