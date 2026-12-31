@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'dart:math';
 import 'dart:io';
 import 'dart:async';
@@ -18,6 +19,7 @@ import 'preview.dart';
 import 'side_audio.dart';
 import 'sfx.dart';
 import 'templates.dart';
+import 'video_templates.dart';
 import 'caption_style.dart';
 import 'fade.dart';
 import 'keyframes.dart';
@@ -1323,7 +1325,79 @@ class _EditorState extends State<Editor> {
     player?.pause();
     final picked = await Navigator.push<int>(context, MaterialPageRoute(builder: (_) => const TemplateGallery()));
     if (picked == null || !mounted) return;
+    if (picked == -2) return videoTemplate();
     await fromPictures(picked < 0 ? null : photoTemplates[picked]);
+  }
+
+  Future<ui.Image> decode(Uint8List bytes) async =>
+      (await (await ui.instantiateImageCodec(bytes)).getNextFrame()).image;
+
+  /// Hari jagah wali video mein user ki picture fit karta hai. Picture export mein lagti hai.
+  Future<void> videoTemplate() async {
+    if (player != null && !await confirm('Nayi video banayein? Abhi ki editing hat jayegi')) return;
+    player?.pause();
+    final video = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const VideoTemplateGallery()));
+    if (video == null || !mounted) return;
+    show('Ab apni picture chunein');
+    final photo = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1920, maxHeight: 1920);
+    if (photo == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      // kuch frames dekh kar hari jagah dhoondte hain
+      final frames = await channel.invokeListMethod<Uint8List>('thumbs', {'input': video}) ?? [];
+      var left = 1.0, top = 1.0, right = 0.0, bottom = 0.0;
+      for (final bytes in frames) {
+        final frame = await decode(bytes);
+        final data = (await frame.toByteData())!;
+        var l = frame.width, t = frame.height, r = 0, b = 0, count = 0;
+        for (var y = 0; y < frame.height; y++) {
+          for (var x = 0; x < frame.width; x++) {
+            final at = (y * frame.width + x) * 4;
+            final red = data.getUint8(at), green = data.getUint8(at + 1), blue = data.getUint8(at + 2);
+            if (green > 90 && green > red * 1.4 && green > blue * 1.4) {
+              count++;
+              if (x < l) l = x;
+              if (x + 1 > r) r = x + 1;
+              if (y < t) t = y;
+              if (y + 1 > b) b = y + 1;
+            }
+          }
+        }
+        if (count < frame.width * frame.height * 0.02) continue;
+        if (l / frame.width < left) left = l / frame.width;
+        if (t / frame.height < top) top = t / frame.height;
+        if (r / frame.width > right) right = r / frame.width;
+        if (b / frame.height > bottom) bottom = b / frame.height;
+      }
+      if (right <= left) {
+        show('Is video mein hari jagah nahi mili');
+        return;
+      }
+      await open(video);
+      final size = player!.value.size;
+      final picture = await decode(await File(photo.path).readAsBytes());
+      final box = Rect.fromLTRB(left * size.width, top * size.height, right * size.width, bottom * size.height);
+      // picture ko beech se kaat kar hari jagah ke size par late hain
+      final fit = applyBoxFit(BoxFit.cover, Size(picture.width.toDouble(), picture.height.toDouble()), box.size);
+      final from = Alignment.center.inscribe(fit.source, Offset.zero & Size(picture.width.toDouble(), picture.height.toDouble()));
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawRect(Offset.zero & size, Paint()..color = Colors.black);
+      canvas.drawImageRect(picture, from, box, Paint()..filterQuality = FilterQuality.high);
+      final composed = await recorder.endRecording().toImage(size.width.round(), size.height.round());
+      final png = (await composed.toByteData(format: ui.ImageByteFormat.png))!;
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/frame_${DateTime.now().millisecondsSinceEpoch}.png');
+      await file.writeAsBytes(png.buffer.asUint8List());
+      setState(() {
+        fx = {...fx, 'chroma': 'image', 'chromaImage': file.path};
+      });
+      show('Picture lag gayi. Export dabayein, nayi video mein nazar aayegi');
+    } catch (e) {
+      if (mounted) show('Video template nahi bana');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> fromPictures(PhotoTemplate? template) async {
@@ -1943,6 +2017,8 @@ class TemplateGallery extends StatelessWidget {
             for (final (i, t) in photoTemplates.indexed)
               card(context, i, t.style.name, '${t.count} pictures', t.text, Color(t.style.color),
                   backgrounds[i % backgrounds.length]),
+            card(context, -2, 'Video template', 'Hari jagah wali video', 'ویڈیو', const Color(0xFF69F0AE),
+                const [Color(0xFF1B5E20), Color(0xFF07210A)]),
             card(context, -1, 'Saada video', 'Baghair template', 'تصویریں', Colors.white,
                 const [Color(0xFF303030), Color(0xFF151515)]),
           ]));

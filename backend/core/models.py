@@ -29,6 +29,16 @@ class Music(models.Model):
     def __str__(self):
         return self.title
 
+class VideoTemplate(models.Model):
+    """Hari (green) jagah wali video jis mein user ki picture lagti hai."""
+    title = models.CharField(max_length=120)
+    file = models.FileField(upload_to="templates/", validators=[FileExtensionValidator(["mp4"])])
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.title
+
+@receiver(post_delete, sender=VideoTemplate)
 @receiver(post_delete, sender=Music)
 def delete_music_file(sender, instance, **kwargs):
     instance.file.delete(save=False)

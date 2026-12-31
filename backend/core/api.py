@@ -7,7 +7,7 @@ from django.contrib.auth.password_validation import validate_password
 from rest_framework import generics, permissions, serializers, viewsets
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.throttling import AnonRateThrottle
-from .models import Music, Project, Video
+from .models import Music, Project, Video, VideoTemplate
 
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, validators=[validate_password])
@@ -109,3 +109,23 @@ class MusicDownload(generics.GenericAPIView):
             raise Http404("File server par mojood nahi.")
         ext = os.path.splitext(music.file.name)[1]
         return FileResponse(handle, as_attachment=True, filename=music.title + ext)
+
+class VideoTemplateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = VideoTemplate
+        fields = ["id", "title"]
+
+class VideoTemplateList(generics.ListAPIView):
+    serializer_class = VideoTemplateSerializer
+    queryset = VideoTemplate.objects.order_by("title")
+
+class VideoTemplateDownload(generics.GenericAPIView):
+    queryset = VideoTemplate.objects.all()
+
+    def get(self, request, pk):
+        template = self.get_object()
+        try:
+            handle = template.file.open("rb")
+        except FileNotFoundError:
+            raise Http404("File server par mojood nahi.")
+        return FileResponse(handle, as_attachment=True, filename=f"template_{pk}.mp4")

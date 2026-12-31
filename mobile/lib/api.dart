@@ -103,6 +103,19 @@ class Api {
     await File(path).writeAsBytes(r.bodyBytes);
   }
 
+  static Future<List<dynamic>> videoTemplates() async {
+    final r = await http
+        .get(Uri.parse('$base/api/templates/'), headers: _auth)
+        .timeout(const Duration(seconds: 20));
+    return await _read(r) as List<dynamic>;
+  }
+
+  static Future<void> downloadTemplate(int id, String path) async {
+    final r = await http.get(Uri.parse('$base/api/templates/$id/download/'), headers: _auth);
+    if (r.statusCode != 200) throw Exception('Template download: ${r.statusCode}');
+    await File(path).writeAsBytes(r.bodyBytes);
+  }
+
   static Future<int> upload(String path) async {
     final request = http.MultipartRequest('POST', Uri.parse('$base/api/videos/'))
       ..headers.addAll(_auth)
