@@ -24,6 +24,7 @@ import 'caption_style.dart';
 import 'fade.dart';
 import 'keyframes.dart';
 import 'full_preview.dart';
+import 'frame_place.dart';
 import 'projects.dart';
 
 Future<void> main() async {
@@ -815,6 +816,7 @@ class _EditorState extends State<Editor> {
     setState(() {
       fx['chromaImage'] = file.path;
       fx['chroma'] = 'image';
+      fx['chromaTrack'] = false;
     });
     show('Hare parde ki jagah ye tasveer export mein aayegi');
   }
@@ -1369,28 +1371,45 @@ class _EditorState extends State<Editor> {
         if (r / frame.width > right) right = r / frame.width;
         if (b / frame.height > bottom) bottom = b / frame.height;
       }
-      if (right <= left) {
-        show('Is video mein hari jagah nahi mili');
-        return;
+      var manual = right <= left;
+      if (!manual && mounted) {
+        manual = !await confirm('Hari jagah mili. Picture usi mein lagayein? Nahi dabane par khud jagah set karein');
+      }
+      if (manual) {
+        if (!mounted) return;
+        final placed = await Navigator.push<Rect>(
+            context, MaterialPageRoute(builder: (_) => FramePlacer(video, photo.path)));
+        if (placed == null) return;
+        left = placed.left;
+        top = placed.top;
+        right = placed.right;
+        bottom = placed.bottom;
       }
       await open(video);
       final size = player!.value.size;
       final picture = await decode(await File(photo.path).readAsBytes());
-      final box = Rect.fromLTRB(left * size.width, top * size.height, right * size.width, bottom * size.height);
-      // picture ko beech se kaat kar hari jagah ke size par late hain
-      final fit = applyBoxFit(BoxFit.cover, Size(picture.width.toDouble(), picture.height.toDouble()), box.size);
-      final from = Alignment.center.inscribe(fit.source, Offset.zero & Size(picture.width.toDouble(), picture.height.toDouble()));
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawRect(Offset.zero & size, Paint()..color = Colors.black);
-      canvas.drawImageRect(picture, from, box, Paint()..filterQuality = FilterQuality.high);
-      final composed = await recorder.endRecording().toImage(size.width.round(), size.height.round());
+      final ui.Image composed;
+      if (manual) {
+        final box = Rect.fromLTRB(left * size.width, top * size.height, right * size.width, bottom * size.height);
+        // picture ko beech se kaat kar hari jagah ke size par late hain
+        final fit = applyBoxFit(BoxFit.cover, Size(picture.width.toDouble(), picture.height.toDouble()), box.size);
+        final from = Alignment.center.inscribe(fit.source, Offset.zero & Size(picture.width.toDouble(), picture.height.toDouble()));
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        canvas.drawImageRect(picture, from, box, Paint()..filterQuality = FilterQuality.high);
+        composed = await recorder.endRecording().toImage(size.width.round(), size.height.round());
+      } else {
+        // poori picture: har frame mein hari jagah ke saath export mein bithayi jayegi
+        composed = picture;
+      }
       final png = (await composed.toByteData(format: ui.ImageByteFormat.png))!;
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/frame_${DateTime.now().millisecondsSinceEpoch}.png');
       await file.writeAsBytes(png.buffer.asUint8List());
       setState(() {
-        fx = {...fx, 'chroma': 'image', 'chromaImage': file.path};
+        fx = manual
+            ? {...fx, 'framePhoto': file.path}
+            : {...fx, 'chroma': 'image', 'chromaImage': file.path, 'chromaTrack': true};
       });
       show('Picture lag gayi. Export dabayein, nayi video mein nazar aayegi');
     } catch (e) {
@@ -2017,7 +2036,7 @@ class TemplateGallery extends StatelessWidget {
             for (final (i, t) in photoTemplates.indexed)
               card(context, i, t.style.name, '${t.count} pictures', t.text, Color(t.style.color),
                   backgrounds[i % backgrounds.length]),
-            card(context, -2, 'Video template', 'Hari jagah wali video', 'ویڈیو', const Color(0xFF69F0AE),
+            card(context, -2, 'Video template', 'Video mein apni picture', 'ویڈیو', const Color(0xFF69F0AE),
                 const [Color(0xFF1B5E20), Color(0xFF07210A)]),
             card(context, -1, 'Saada video', 'Baghair template', 'تصویریں', Colors.white,
                 const [Color(0xFF303030), Color(0xFF151515)]),

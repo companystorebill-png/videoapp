@@ -1,0 +1,39 @@
+name: Template banayein
+on:
+  workflow_dispatch:
+    inputs:
+      corners:
+        description: 'Kone (khali chorein to Gemini dhoondega): x,y x,y x,y x,y'
+        required: false
+        default: ''
+      start:
+        description: 'Kis second par pic poori nazar aati hai'
+        required: false
+        default: '0'
+
+jobs:
+  template:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Packages install karein
+        run: pip install -r backend/requirements.txt -r backend/requirements-templates.txt
+      - name: Purani pic ko hara karein
+        working-directory: backend
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CORNERS: ${{ inputs.corners }}
+          START: ${{ inputs.start }}
+        run: |
+          if [ -n "$CORNERS" ]; then
+            python manage.py green_template ../template/input.mp4 ../output.mp4 --start "$START" --corners "$CORNERS"
+          else
+            python manage.py green_template ../template/input.mp4 ../output.mp4 --start "$START" --auto
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green-template
+          path: output.mp4

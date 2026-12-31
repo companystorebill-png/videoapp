@@ -453,8 +453,16 @@ class MainActivity : FlutterActivity() {
                     "blue" -> videoEffects.add(GreenScreen(0f, 0.2f, 0.8f))
                     "image" -> {
                         val photo = call.argument<String>("chromaImage").orEmpty()
-                        if (photo.isNotEmpty() && File(photo).exists()) videoEffects.add(GreenScreen(0f, 0f, 0f, photo))
+                        if (photo.isNotEmpty() && File(photo).exists()) videoEffects.add(
+                            if (call.argument<Boolean>("chromaTrack") == true) TrackedGreen(photo)
+                            else GreenScreen(0f, 0f, 0f, photo))
                     }
+                }
+                // khud set ki hui picture: poore frame jitni transparent tasveer video ke upar
+                val framePhoto = call.argument<String>("framePhoto").orEmpty()
+                if (framePhoto.isNotEmpty() && File(framePhoto).exists()) {
+                    val cover = BitmapFactory.decodeFile(framePhoto)
+                    videoEffects.add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(cover))))
                 }
                 val bright = call.argument<Number>("bright")!!.toFloat()
                 if (bright != 0f) videoEffects.add(Brightness(bright))
@@ -1104,6 +1112,263 @@ private class GreenScreen(
                 super.release()
                 if (imageTex != 0) GLES20.glDeleteTextures(1, intArrayOf(imageTex), 0)
                 try {
+                    program.delete()
+                } catch (e: GlUtil.GlException) {
+                    throw VideoFrameProcessingException(e)
+                }
+            }
+        }
+}
+
+/** Har frame mein hare hisse ke char kone dhoond kar picture unhi mein bithata hai,
+ *  taake picture template ke saath khiske, chhoti bari ho, ghoome aur tirchi ho. */
+private class TrackedGreen(private val imagePath: String) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+        object : BaseGlShaderProgram(useHdr, 1) {
+            private val vertex = """
+                attribute vec4 aFramePosition;
+                varying vec2 vTex;
+                void main() {
+                  gl_Position = aFramePosition;
+                  vTex = aFramePosition.xy * 0.5 + 0.5;
+                }
+                """
+            private val copy = GlProgram(vertex, """
+                precision mediump float;
+                uniform sampler2D uTex;
+                varying vec2 vTex;
+                void main() { gl_FragColor = texture2D(uTex, vTex); }
+                """)
+            private val program = GlProgram(vertex, """
+                #ifdef GL_FRAGMENT_PRECISION_HIGH
+                precision highp float;
+                #else
+                precision mediump float;
+                #endif
+                uniform sampler2D uTex;
+                uniform sampler2D uImage;
+                uniform vec3 uH0;
+                uniform vec3 uH1;
+                uniform vec3 uH2;
+                uniform vec2 uCrop;
+                uniform float uAspect;
+                uniform float uFound;
+                varying vec2 vTex;
+                void main() {
+                  vec4 c = texture2D(uTex, vTex);
+                  vec3 q = vec3(vTex.x * uAspect, vTex.y, 1.0);
+                  float z = dot(uH2, q);
+                  vec2 uv = vec2(dot(uH0, q), dot(uH1, q)) / z;
+                  uv = clamp(0.5 + (uv - 0.5) * uCrop, 0.0, 1.0);
+                  vec3 photo = texture2D(uImage, uv).rgb;
+                  float green = c.g - max(c.r, c.b);
+                  gl_FragColor = vec4(mix(c.rgb, photo, uFound * smoothstep(0.08, 0.2, green)), c.a);
+                }
+                """)
+
+            private var imageTex = 0
+            private var smallTex = 0
+            private var smallFbo = 0
+            private var photoRatio = 1f
+            private var boxRatio = 0f
+            private var aspect = 1f
+            private var w = 1
+            private var h = 1
+            private lateinit var pixels: ByteBuffer
+            private var last: List<Pair<Float, Float>>? = null
+
+            init {
+                for (p in listOf(copy, program)) p.setBufferAttribute(
+                    "aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+            }
+
+            private fun texture(): Int {
+                val ids = IntArray(1)
+                GLES20.glGenTextures(1, ids, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                return ids[0]
+            }
+
+            override fun configure(inputWidth: Int, inputHeight: Int): Size {
+                aspect = inputWidth.toFloat() / inputHeight
+                // konay dhoondne ke liye frame ki chhoti copy (lambi taraf 256)
+                val shrink = 256f / maxOf(inputWidth, inputHeight)
+                w = (inputWidth * shrink).toInt().coerceAtLeast(2)
+                h = (inputHeight * shrink).toInt().coerceAtLeast(2)
+                pixels = ByteBuffer.allocateDirect(w * h * 4)
+                if (imageTex == 0) {
+                    val photo = BitmapFactory.decodeFile(imagePath)
+                        ?: throw VideoFrameProcessingException("Picture nahi khuli")
+                    photoRatio = photo.width.toFloat() / photo.height
+                    imageTex = texture()
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, photo, 0)
+                }
+                if (smallTex == 0) smallTex = texture() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, smallTex)
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+                if (smallFbo == 0) {
+                    val ids = IntArray(1)
+                    GLES20.glGenFramebuffers(1, ids, 0)
+                    smallFbo = ids[0]
+                }
+                return Size(inputWidth, inputHeight)
+            }
+
+            /** Hare hisse ke char kone: upar-baen, upar-daen, neeche-daen, neeche-baen. */
+            private fun corners(): List<Pair<Float, Float>>? {
+                val xs = FloatArray(w * h)
+                val ys = FloatArray(w * h)
+                var n = 0
+                var sx = 0f
+                var sy = 0f
+                for (y in 0 until h) for (x in 0 until w) {
+                    val at = (y * w + x) * 4
+                    val r = pixels.get(at).toInt() and 255
+                    val g = pixels.get(at + 1).toInt() and 255
+                    val b = pixels.get(at + 2).toInt() and 255
+                    if (g - maxOf(r, b) > 35) {
+                        xs[n] = (x + 0.5f) / w * aspect
+                        ys[n] = (y + 0.5f) / h
+                        sx += xs[n]
+                        sy += ys[n]
+                        n++
+                    }
+                }
+                if (n < w * h / 200) return null
+                fun far(score: (Float, Float) -> Float): Pair<Float, Float> {
+                    var best = 0
+                    var top = -Float.MAX_VALUE
+                    for (i in 0 until n) {
+                        val s = score(xs[i], ys[i])
+                        if (s > top) { top = s; best = i }
+                    }
+                    return xs[best] to ys[best]
+                }
+                fun dist(x: Float, y: Float, p: Pair<Float, Float>) =
+                    (x - p.first) * (x - p.first) + (y - p.second) * (y - p.second)
+                val cx = sx / n
+                val cy = sy / n
+                // do aamne saamne ke kone, phir un ki lakeer ke dono taraf sab se door
+                val a = far { x, y -> dist(x, y, cx to cy) }
+                val c = far { x, y -> dist(x, y, a) }
+                fun side(x: Float, y: Float) =
+                    (c.first - a.first) * (y - a.second) - (c.second - a.second) * (x - a.first)
+                val b = far { x, y -> side(x, y) }
+                val d = far { x, y -> -side(x, y) }
+                // screen par ghari ki taraf
+                val round = listOf(a, b, c, d).sortedByDescending {
+                    kotlin.math.atan2(it.second - cy, it.first - cx)
+                }
+                val before = last
+                val start = (0..3).minByOrNull { s ->
+                    if (before == null) round[s].first - round[s].second
+                    else (0..3).sumOf { i ->
+                        val p = round[(s + i) % 4]
+                        dist(p.first, p.second, before[i]).toDouble()
+                    }.toFloat()
+                }!!
+                var found = List(4) { round[(start + it) % 4] }
+                // ruki hui jagah par halki kampan kam karein
+                if (before != null && (0..3).all { dist(found[it].first, found[it].second, before[it]) < 0.0001f }) {
+                    found = List(4) {
+                        (found[it].first + before[it].first) / 2 to (found[it].second + before[it].second) / 2
+                    }
+                }
+                last = found
+                return found
+            }
+
+            /** Frame ke nuqte se picture ke nuqte (0 se 1) tak ka matrix, 3 qataron mein. */
+            private fun homography(p: List<Pair<Float, Float>>): Array<FloatArray>? {
+                val (x0, y0) = p[0]
+                val (x1, y1) = p[1]
+                val (x2, y2) = p[2]
+                val (x3, y3) = p[3]
+                val dx1 = x1 - x2
+                val dx2 = x3 - x2
+                val dx3 = x0 - x1 + x2 - x3
+                val dy1 = y1 - y2
+                val dy2 = y3 - y2
+                val dy3 = y0 - y1 + y2 - y3
+                val den = dx1 * dy2 - dx2 * dy1
+                if (kotlin.math.abs(den) < 1e-6f) return null
+                val g = (dx3 * dy2 - dx2 * dy3) / den
+                val k = (dx1 * dy3 - dx3 * dy1) / den
+                val a = x1 - x0 + g * x1
+                val b = x3 - x0 + k * x3
+                val c = x0
+                val d = y1 - y0 + g * y1
+                val e = y3 - y0 + k * y3
+                val f = y0
+                // ulta matrix (adjugate)
+                return arrayOf(
+                    floatArrayOf(e - f * k, c * k - b, b * f - c * e),
+                    floatArrayOf(f * g - d, a - c * g, c * d - a * f),
+                    floatArrayOf(d * k - e * g, b * g - a * k, a * e - b * d),
+                )
+            }
+
+            private fun length(a: Pair<Float, Float>, b: Pair<Float, Float>) =
+                kotlin.math.hypot(a.first - b.first, a.second - b.second)
+
+            override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                try {
+                    val output = IntArray(1)
+                    val view = IntArray(4)
+                    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, output, 0)
+                    GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, view, 0)
+
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, smallFbo)
+                    GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                        GLES20.GL_TEXTURE_2D, smallTex, 0)
+                    GLES20.glViewport(0, 0, w, h)
+                    copy.use()
+                    copy.setSamplerTexIdUniform("uTex", inputTexId, 0)
+                    copy.bindAttributesAndUniforms()
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    pixels.position(0)
+                    GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, output[0])
+                    GLES20.glViewport(view[0], view[1], view[2], view[3])
+
+                    val quad = corners()
+                    val matrix = quad?.let { homography(it) }
+                    var cropX = 1f
+                    var cropY = 1f
+                    if (quad != null && matrix != null) {
+                        // shakal pehli dafa tay hoti hai taake picture phailti sukarti na lage
+                        if (boxRatio == 0f) boxRatio = (length(quad[0], quad[1]) + length(quad[3], quad[2])) /
+                            (length(quad[0], quad[3]) + length(quad[1], quad[2]))
+                        if (photoRatio > boxRatio) cropX = boxRatio / photoRatio else cropY = photoRatio / boxRatio
+                    }
+                    program.use()
+                    program.setSamplerTexIdUniform("uTex", inputTexId, 0)
+                    program.setSamplerTexIdUniform("uImage", imageTex, 1)
+                    program.setFloatsUniform("uH0", matrix?.get(0) ?: floatArrayOf(1f, 0f, 0f))
+                    program.setFloatsUniform("uH1", matrix?.get(1) ?: floatArrayOf(0f, 1f, 0f))
+                    program.setFloatsUniform("uH2", matrix?.get(2) ?: floatArrayOf(0f, 0f, 1f))
+                    program.setFloatsUniform("uCrop", floatArrayOf(cropX, cropY))
+                    program.setFloatUniform("uAspect", aspect)
+                    program.setFloatUniform("uFound", if (matrix != null) 1f else 0f)
+                    program.bindAttributesAndUniforms()
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                } catch (e: GlUtil.GlException) {
+                    throw VideoFrameProcessingException(e, presentationTimeUs)
+                }
+            }
+
+            override fun release() {
+                super.release()
+                if (smallFbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(smallFbo), 0)
+                if (smallTex != 0) GLES20.glDeleteTextures(1, intArrayOf(smallTex), 0)
+                if (imageTex != 0) GLES20.glDeleteTextures(1, intArrayOf(imageTex), 0)
+                try {
+                    copy.delete()
                     program.delete()
                 } catch (e: GlUtil.GlException) {
                     throw VideoFrameProcessingException(e)
