@@ -337,6 +337,56 @@ class MainActivity : FlutterActivity() {
                     }.start()
                     return@setMethodCallHandler
                 }
+                if (call.method == "slideshow") {
+                    val each = call.argument<Number>("ms")!!.toLong()
+                    val shape = Presentation.createForWidthAndHeight(720, 1280, Presentation.LAYOUT_SCALE_TO_FIT)
+                    // har picture par dheere dheere 12% zoom
+                    val zoom = MatrixTransformation { us ->
+                        val step = (us % (each * 1000)).toFloat() / (each * 1000)
+                        android.graphics.Matrix().apply { postScale(1f + 0.12f * step, 1f + 0.12f * step) }
+                    }
+                    val looks = if (call.argument<Boolean>("zoom") == true) listOf<Effect>(shape, zoom) else listOf<Effect>(shape)
+                    val items = call.argument<List<String>>("paths")!!.mapIndexed { i, path ->
+                        val image = MediaItem.Builder().setUri(Uri.fromFile(File(path))).setImageDurationMs(each).build()
+                        // har nayi picture: fade, phir slide, phir chhoti se bari (pehle 0.5 second)
+                        fun enter(us: Long) = ((us % (each * 1000)) / 500_000f).coerceIn(0f, 1f)
+                        val change: Effect = when (i % 3) {
+                            0 -> RgbMatrix { us, _ ->
+                                val a = enter(us)
+                                floatArrayOf(a, 0f, 0f, 0f, 0f, a, 0f, 0f, 0f, 0f, a, 0f, 0f, 0f, 0f, 1f)
+                            }
+                            1 -> MatrixTransformation { us ->
+                                android.graphics.Matrix().apply { postTranslate((1f - enter(us)) * 2f, 0f) }
+                            }
+                            else -> MatrixTransformation { us ->
+                                val size = 0.6f + 0.4f * enter(us)
+                                android.graphics.Matrix().apply { postScale(size, size) }
+                            }
+                        }
+                        EditedMediaItem.Builder(image).setFrameRate(30)
+                            .setEffects(Effects(emptyList(), looks + change)).build()
+                    }
+                    val maker = Transformer.Builder(this)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                running = null
+                                pending = null
+                                result.success(null)
+                            }
+                            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                                running = null
+                                pending = null
+                                result.error("slideshow_failed", exportException.message, null)
+                            }
+                        })
+                        .build()
+                    running = maker
+                    pending = result
+                    // khamosh audio track bhi banti hai taake baad mein music lag sake
+                    val pictures = EditedMediaItemSequence.withAudioAndVideoFrom(items)
+                    maker.start(Composition.Builder(listOf(pictures)).build(), call.argument<String>("output")!!)
+                    return@setMethodCallHandler
+                }
                 if (call.method != "trim") return@setMethodCallHandler result.notImplemented()
                 val clip = MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(call.argument<Number>("start")!!.toLong())

@@ -1319,6 +1319,52 @@ class _EditorState extends State<Editor> {
     if (mounted) toLogin();
   }
 
+  Future<void> choosePictures() async {
+    player?.pause();
+    final picked = await Navigator.push<int>(context, MaterialPageRoute(builder: (_) => const TemplateGallery()));
+    if (picked == null || !mounted) return;
+    await fromPictures(picked < 0 ? null : photoTemplates[picked]);
+  }
+
+  Future<void> fromPictures(PhotoTemplate? template) async {
+    if (player != null && !await confirm('Nayi video banayein? Abhi ki editing hat jayegi')) return;
+    final files = await ImagePicker().pickMultiImage(maxWidth: 1920, maxHeight: 1920);
+    if (files.isEmpty || !mounted) return;
+    if (template != null && files.length < template.count) {
+      show('${template.style.name} ke liye ${template.count} pictures chunein');
+      return;
+    }
+    final chosen = template == null ? files : files.take(template.count).toList();
+    final seconds = await showDialog<int>(
+        context: context,
+        builder: (dialog) => SimpleDialog(title: const Text('Har picture kitni der?'), children: [
+              for (final n in const [2, 3, 5])
+                SimpleDialogOption(onPressed: () => Navigator.pop(dialog, n), child: Text('$n second')),
+            ]));
+    if (seconds == null || !mounted) return;
+    player?.pause();
+    var made = false;
+    setState(() => busy = true);
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final output = '${dir.path}/slides_${DateTime.now().millisecondsSinceEpoch}.mp4';
+      await channel.invokeMethod('slideshow',
+          {'paths': [for (final f in chosen) f.path], 'ms': seconds * 1000, 'zoom': template != null, 'output': output});
+      await open(output);
+      if (template != null) {
+        overlayText = template.text;
+        useTemplate(template.style);
+      }
+      made = true;
+    } catch (e) {
+      if (mounted) show('Pictures se video nahi bani');
+    } finally {
+      progress.value = null;
+      if (mounted) setState(() => busy = false);
+    }
+    if (made && mounted && await confirm('Video ban gayi. Ab music lagana hai?')) await chooseMusic();
+  }
+
   Future<void> pick() async {
     if (player != null && !await confirm('Nayi video chunein? Abhi ki editing hat jayegi')) return;
     final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
@@ -1704,6 +1750,7 @@ tool(Icons.video_collection, fx['pip'] == '' ? 'Video par video' : 'Chhoti video
       appBar: AppBar(toolbarHeight: 48, titleSpacing: 0, actions: [
         IconButton(tooltip: 'Projects', onPressed: busy ? null : openProjects, icon: const Icon(Icons.folder_outlined)),
         IconButton(tooltip: 'Naya video', onPressed: busy ? null : pick, icon: const Icon(Icons.add_box_outlined)),
+        IconButton(tooltip: 'Pictures se video', onPressed: busy ? null : choosePictures, icon: const Icon(Icons.add_photo_alternate_outlined)),
         IconButton(tooltip: 'Save', onPressed: busy || source == null ? null : saveProject, icon: const Icon(Icons.cloud_upload_outlined)),
         IconButton(tooltip: 'Logout', onPressed: busy ? null : logout, icon: const Icon(Icons.logout)),
         if (p != null)
@@ -1765,6 +1812,12 @@ tool(Icons.video_collection, fx['pip'] == '' ? 'Video par video' : 'Chhoti video
                     style: TextStyle(fontSize: 16, height: 1.9)),
                 const SizedBox(height: 20),
                 FilledButton.icon(onPressed: pick, icon: const Icon(Icons.add), label: const Text('Video select karein')),
+                const SizedBox(height: 8),
+                FilledButton.tonalIcon(
+                    onPressed: busy ? null : choosePictures,
+                    icon: const Icon(Icons.photo_library),
+                    label: const Text('Pictures se video banayein')),
+                if (busy) const Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()),
                 if (draft?.existsSync() ?? false)
                   TextButton(onPressed: busy ? null : openDraft, child: const Text('Pichla draft kholein')),
               ]))
@@ -1844,4 +1897,53 @@ tool(Icons.video_collection, fx['pip'] == '' ? 'Video par video' : 'Chhoti video
       ),
     );
   }
+}
+
+/// Photo templates ki gallery. Wapas template ka number deti hai, saada video ke liye -1.
+class TemplateGallery extends StatelessWidget {
+  const TemplateGallery({super.key});
+
+  static const backgrounds = [
+    [Color(0xFF0B6E4F), Color(0xFF052E22)],
+    [Color(0xFF6A1B9A), Color(0xFF2A0A3D)],
+    [Color(0xFF8E2444), Color(0xFF3A0C1C)],
+    [Color(0xFFC0391B), Color(0xFF4A1207)],
+    [Color(0xFF6D5843), Color(0xFF2B2119)],
+  ];
+
+  Widget card(BuildContext context, int number, String name, String detail, String words, Color color, List<Color> back) =>
+      InkWell(
+          onTap: () => Navigator.pop(context, number),
+          child: Ink(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: back)),
+              child: Column(children: [
+                Expanded(
+                    child: Center(
+                        child: Text(words,
+                            textAlign: TextAlign.center,
+                            textDirection: TextDirection.rtl,
+                            style: TextStyle(fontFamily: 'Nastaliq', fontSize: 28, color: color)))),
+                Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text(detail, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              ])));
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(title: const Text('Template chunein')),
+      body: GridView.count(
+          crossAxisCount: 2,
+          childAspectRatio: 0.72,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          padding: const EdgeInsets.all(12),
+          children: [
+            for (final (i, t) in photoTemplates.indexed)
+              card(context, i, t.style.name, '${t.count} pictures', t.text, Color(t.style.color),
+                  backgrounds[i % backgrounds.length]),
+            card(context, -1, 'Saada video', 'Baghair template', 'تصویریں', Colors.white,
+                const [Color(0xFF303030), Color(0xFF151515)]),
+          ]));
 }

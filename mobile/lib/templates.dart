@@ -47,6 +47,27 @@ const templates = [
       {'gray': true, 'contrast': 0.15, 'fade': true}),
 ];
 
+/// Photo template: kitni pictures, aur un par kaun sa design lage.
+class PhotoTemplate {
+  const PhotoTemplate(this.count, this.text, this.style);
+  final int count;
+  final String text;
+  final Template style;
+}
+
+const photoTemplates = [
+  PhotoTemplate(4, 'عید مبارک', Template('Eid', 0xFFFFD54F, 64, 0.6,
+      {'ratio': 9 / 16, 'nastaliq': true, 'shadow': true, 'textAnim': 'fade', 'effect': 'warm', 'fade': true})),
+  PhotoTemplate(5, 'سالگرہ مبارک', Template('Salgirah', 0xFFFF5252, 64, 0.7,
+      {'ratio': 9 / 16, 'nastaliq': true, 'shadow': true, 'textAnim': 'slide', 'effect': 'vivid', 'fade': true})),
+  PhotoTemplate(6, 'شادی مبارک', Template('Shadi', 0xFFFFD54F, 60, -0.7,
+      {'ratio': 9 / 16, 'nastaliq': true, 'shadow': true, 'textAnim': 'fade', 'effect': 'soft', 'fade': true})),
+  PhotoTemplate(4, 'خاص آفر', Template('Shop Sale', 0xFFFFD54F, 72, 0.7,
+      {'ratio': 9 / 16, 'nastaliq': true, 'shadow': true, 'textAnim': 'slide', 'effect': 'vivid'})),
+  PhotoTemplate(5, 'خوبصورت یادیں', Template('Yaadein', 0xFFFFFFFF, 56, -0.7,
+      {'ratio': 9 / 16, 'nastaliq': true, 'shadow': true, 'textAnim': 'fade', 'effect': 'sepia', 'fade': true})),
+];
+
 const stickerEmojis = [
   '😀', '😂', '🤣', '😍', '🥰', '😎', '🤩', '😭', '😡', '😱', '🤔', '🙏', '👍', '👎', '👏', '💪', '👉', '👇', '❤️', '💔', '💯', '🔥', '⭐', '✨', '🎉', '🎂', '🎁', '🏆', '🌙', '☀️', '🌈', '🌹', '🌸', '⚡', '💥', '🎵', '📢', '✅', '❌', '❓', '❗', '💰', '🛒', '📍', '📞', '🕌', '🇵🇰', '🏏',
 ];
